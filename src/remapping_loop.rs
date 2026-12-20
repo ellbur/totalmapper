@@ -13,8 +13,6 @@ use std::sync::Mutex;
 use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use nix::errno::Errno::EAGAIN;
-use mio::{Interest, Poll, Token, Events};
-use mio::unix::SourceFd;
 use crate::tablet_mode_switch_reader::TabletModeSwitchReader;
 use crate::tablet_mode_switch_reader::TableModeEvent::{On, Off};
 use std::thread;
@@ -367,13 +365,12 @@ struct RealDriver {
   rw: RW
 }
 
+// The fds to wait on with poll(2): the keyboard first, then the tablet mode
+// switch if there is one. poll() is level-triggered, so the keyboard needs
+// only one read() per wakeup (see DevInputReader::next_after_poll).
 struct RealPollRegistry {
-  poll: Poll,
-  events: Events
+  fds: Vec<libc::pollfd>
 }
-
-const KEYBOARD: Token = Token(0);
-const TABLET_SWITCH: Token = Token(1);
 
 #[derive(Debug)]
 enum Next<T> {
@@ -386,64 +383,56 @@ impl Driver for RealDriver {
   type PollRegistry = RealPollRegistry;
   
   fn register_poll(&mut self) -> Result<RealPollRegistry, String> {
-    let poll = Poll::new().unwrap();
-    poll.registry().register(&mut SourceFd(&self.rw.r.fd), KEYBOARD, Interest::READABLE).unwrap();
+    let mut fds = vec![libc::pollfd { fd: self.rw.r.fd, events: libc::POLLIN, revents: 0 }];
     
     match &self.rw.t {
       None => (),
       Some(t) => {
-        poll.registry().register(&mut SourceFd(&t.fd), TABLET_SWITCH, Interest::READABLE).unwrap();
+        fds.push(libc::pollfd { fd: t.fd, events: libc::POLLIN, revents: 0 });
       }
     }
     
-    let events = Events::with_capacity(24);
-    
-    Ok(RealPollRegistry { poll, events })
+    Ok(RealPollRegistry { fds })
   }
   
   fn poll(&mut self, registry: &mut RealPollRegistry, timeout: Option<Duration>) -> Result<PollResult, String>  {
-    match registry.poll.poll(&mut registry.events, timeout) {
-      Ok(_) => {
-        let mut res: Vec<Device> = Vec::new();
-        
-        for event in registry.events.iter() {
-          match event.token() {
-            KEYBOARD => {
-              res.push(Device::Keyboard)
-            },
-            TABLET_SWITCH => {
-              res.push(Device::Tablet)
-            },
-            Token(_) => {
-            }
-          }
-        }
-        
-        if res.is_empty() {
-          Ok(PollResult::TimedOut)
-        }
-        else {
-          Ok(PollResult::DeviceEvent(res))
-        }
-      },
-      Err(e) => {
-        match e.kind() {
-          std::io::ErrorKind::TimedOut => {
-            Ok(PollResult::TimedOut)
-          },
-          std::io::ErrorKind::Interrupted => {
-            Ok(PollResult::Interrupted)
-          },
-          _ => {
-            Err(format!("poll failed: {}", e))
-          }
-        }
-      }
+    // Round up to whole milliseconds, so a wakeup is never early.
+    let timeout_ms: libc::c_int = match timeout {
+      None => -1,
+      Some(d) => d.checked_add(Duration::from_nanos(999_999)).unwrap_or(d).as_millis().min(libc::c_int::MAX as u128) as libc::c_int
+    };
+    
+    let n = unsafe { libc::poll(registry.fds.as_mut_ptr(), registry.fds.len() as libc::nfds_t, timeout_ms) };
+    
+    if n < 0 {
+      let e = std::io::Error::last_os_error();
+      return match e.kind() {
+        std::io::ErrorKind::Interrupted => Ok(PollResult::Interrupted),
+        _ => Err(format!("poll failed: {}", e))
+      };
+    }
+    
+    let mut res: Vec<Device> = Vec::new();
+    
+    // POLLERR/POLLHUP (device unplugged) also count, so the read reports it.
+    if registry.fds[0].revents != 0 {
+      self.rw.r.polled();
+      res.push(Device::Keyboard);
+    }
+    if registry.fds.len() > 1 && registry.fds[1].revents != 0 {
+      res.push(Device::Tablet);
+    }
+    
+    if res.is_empty() {
+      Ok(PollResult::TimedOut)
+    }
+    else {
+      Ok(PollResult::DeviceEvent(res))
     }
   }
   
   fn next_keyboard(&mut self) -> Result<Next<Event>, String> {
-    match self.rw.r.next() {
+    match self.rw.r.next_after_poll() {
       Err(EAGAIN) => Ok(Next::Busy),
       Err(ENODEV) => Ok(Next::End),
       Err(e) => Err(format!("read() from keyboard failed with {}", e)),
@@ -739,6 +728,95 @@ mod tests {
         }
       }
     }
+  }
+  
+  // RealDriver over pipes standing in for the keyboard and the uinput device.
+  fn pipe_driver() -> (RealDriver, std::os::fd::RawFd, std::os::fd::RawFd) {
+    use crate::dev_input_rw::tests::pipe_reader;
+    let (r, kb_w) = pipe_reader();
+    let mut out = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(out.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    let w = DevInputWriter::from_fd(out[1]);
+    (RealDriver { rw: RW { r, w, t: None } }, kb_w, out[0])
+  }
+
+  #[test]
+  fn test_real_driver_poll_and_read() {
+    use crate::dev_input_rw::tests::{raw_key, write_all};
+    let (mut driver, kb_w, _out_r) = pipe_driver();
+    let mut reg = driver.register_poll().unwrap();
+
+    assert!(matches!(driver.poll(&mut reg, Some(Duration::from_millis(0))).unwrap(), PollResult::TimedOut));
+
+    // 100 key events: more than one read() takes, so after the first batch
+    // runs out next_keyboard() says Busy, and poll() must wake right away
+    // for the rest.
+    let mut bytes = Vec::new();
+    for _ in 0 .. 50 {
+      bytes.extend(raw_key(A as u16, 1));
+      bytes.extend(raw_key(A as u16, 0));
+    }
+    crate::dev_input_rw::tests::write_all(kb_w, &bytes);
+
+    let mut got = 0;
+    let mut wakeups = 0;
+    while got < 100 {
+      match driver.poll(&mut reg, Some(Duration::from_millis(0))).unwrap() {
+        PollResult::DeviceEvent(devs) => {
+          assert!(matches!(devs[..], [Device::Keyboard]));
+          wakeups += 1;
+        },
+        other => panic!("events left but poll() returned {:?}", other)
+      }
+      loop {
+        match driver.next_keyboard().unwrap() {
+          Next::One(ev) => {
+            assert_eq!(ev, if got % 2 == 0 { Pressed(A) } else { Released(A) });
+            got += 1;
+          },
+          Next::Busy => break,
+          Next::End => panic!("unexpected end")
+        }
+      }
+    }
+    assert!(wakeups > 1);
+    assert!(matches!(driver.poll(&mut reg, Some(Duration::from_millis(0))).unwrap(), PollResult::TimedOut));
+
+    write_all(kb_w, &raw_key(B as u16, 1));
+    assert!(matches!(driver.poll(&mut reg, None).unwrap(), PollResult::DeviceEvent(_)));
+    assert!(matches!(driver.next_keyboard().unwrap(), Next::One(Pressed(B))));
+    assert!(matches!(driver.next_keyboard().unwrap(), Next::Busy));
+  }
+
+  // Time for one key press through the real driver: poll, read, map, write.
+  // Ignored; run with
+  //   cargo +1.89.0 test --release bench_real_driver -- --ignored --nocapture
+  #[test]
+  #[ignore]
+  fn bench_real_driver_keystroke() {
+    use crate::dev_input_rw::tests::{raw_key, write_all};
+    let (mut driver, kb_w, out_r) = pipe_driver();
+    let mut reg = driver.register_poll().unwrap();
+    let layout = Layout { mappings: vec![Mapping { from: vec![A], to: vec![B], ..Default::default() }] };
+    let mut mapper = key_transforms::Mapper::for_layout(&layout);
+    let press = raw_key(A as u16, 1);
+    let release = raw_key(A as u16, 0);
+    let mut sink = [0u8; 4096];
+    let n = 100_000;
+    let start = Instant::now();
+    for i in 0 .. n {
+      write_all(kb_w, if i % 2 == 0 { &press } else { &release });
+      match driver.poll(&mut reg, None).unwrap() {
+        PollResult::DeviceEvent(_) => (),
+        other => panic!("{:?}", other)
+      }
+      while let Next::One(ev) = driver.next_keyboard().unwrap() {
+        let out = mapper.step(ev);
+        driver.send(&out.events).unwrap();
+      }
+      nix::unistd::read(unsafe { std::os::fd::BorrowedFd::borrow_raw(out_r) }, &mut sink).unwrap();
+    }
+    println!("{:.0} ns per key event (including the pipe writes and reads standing in for the kernel)", start.elapsed().as_nanos() as f64 / n as f64);
   }
   
   #[test]

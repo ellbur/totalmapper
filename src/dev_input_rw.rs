@@ -18,8 +18,20 @@ use num_traits::FromPrimitive;
 use std::path::Path;
 use ioctls::{eviocgkey, eviocgrab};
 
+// How many events to fetch per read(). A key press normally arrives as three
+// events (MSC_SCAN, EV_KEY, SYN_REPORT), so reading them together saves
+// syscalls compared with reading one event at a time.
+const READ_BATCH_EVENTS: usize = 64;
+
 pub struct DevInputReader {
-  pub fd: RawFd
+  pub fd: RawFd,
+  buf: Box<[u8; READ_BATCH_EVENTS * size_of::<input_event>()]>,
+  // Unconsumed events are buf[pos .. len].
+  pos: usize,
+  len: usize,
+  // For next_after_poll(): whether a read() is still allowed before the
+  // next poll wakeup.
+  may_read: bool
 }
 
 pub enum Exclusion {
@@ -31,11 +43,42 @@ pub enum Exclusion {
 }
 
 impl DevInputReader {
+  // Returns the next key event, reading from the device as needed.
   pub fn next(self: &mut DevInputReader) -> Result<Event, Error> {
+    self.next_impl(false)
+  }
+  
+  // Tells the reader that a level-triggered poll() just reported the device
+  // as readable, so next_after_poll() may make one read().
+  pub fn polled(self: &mut DevInputReader) {
+    self.may_read = true;
+  }
+  
+  // Like next(), but makes at most one read() per call to polled(): once
+  // that read's events are used up it returns EAGAIN instead of reading
+  // again just to find the device empty. Only correct with a
+  // level-triggered poll(), which wakes again at once if events are left.
+  pub fn next_after_poll(self: &mut DevInputReader) -> Result<Event, Error> {
+    self.next_impl(true)
+  }
+  
+  fn next_impl(self: &mut DevInputReader, once_per_poll: bool) -> Result<Event, Error> {
+    let size = size_of::<input_event>();
     loop {
-      let size = size_of::<input_event>();
-      let mut buf: Vec<u8> = vec![0; size];
-      read(unsafe { BorrowedFd::borrow_raw(self.fd) }, &mut buf)?;
+      if self.pos + size > self.len {
+        if once_per_poll {
+          if !self.may_read {
+            return Err(Errno::EAGAIN);
+          }
+          self.may_read = false;
+        }
+        self.pos = 0;
+        self.len = 0;
+        self.len = read(unsafe { BorrowedFd::borrow_raw(self.fd) }, &mut self.buf[..])?;
+        continue;
+      }
+      let buf = &self.buf[self.pos .. self.pos + size];
+      self.pos += size;
 
       let type_ = u16::from_ne_bytes([buf[16], buf[17]]);
       let code = u16::from_ne_bytes([buf[18], buf[19]]);
@@ -52,6 +95,10 @@ impl DevInputReader {
         }
       }
     }
+  }
+  
+  pub fn from_fd(fd: RawFd) -> DevInputReader {
+    DevInputReader { fd, buf: Box::new([0; READ_BATCH_EVENTS * size_of::<input_event>()]), pos: 0, len: 0, may_read: false }
   }
   
   pub fn open(path: &Path, exclusion: Exclusion, nonblock: bool) -> Result<DevInputReader, Error> {
@@ -76,7 +123,7 @@ impl DevInputReader {
       }
     };
     
-    Ok(DevInputReader { fd })
+    Ok(DevInputReader::from_fd(fd))
   }
 }
 
@@ -136,6 +183,11 @@ pub struct DevInputWriter {
 }
 
 impl DevInputWriter {
+  #[cfg(test)]
+  pub fn from_fd(fd: RawFd) -> DevInputWriter {
+    DevInputWriter { fd }
+  }
+  
   pub fn open() -> Result<DevInputWriter, Error> {
     let fdo = open("/dev/uinput", OFlag::O_WRONLY | OFlag::O_NONBLOCK, Mode::empty())?.into_raw_fd();
 
@@ -215,3 +267,89 @@ impl DevInputWriter {
   }
 }
 
+
+#[cfg(test)]
+pub mod tests {
+  use super::*;
+  use crate::keys::KeyCode::*;
+  use std::time::Instant;
+
+  pub fn raw_event(type_: u16, code: u16, value: i32) -> Vec<u8> {
+    let mut v = vec![0u8; 16];
+    v.extend(type_.to_ne_bytes());
+    v.extend(code.to_ne_bytes());
+    v.extend(value.to_ne_bytes());
+    v
+  }
+
+  // A key event as a keyboard sends it: scan code, key, sync.
+  pub fn raw_key(code: u16, value: i32) -> Vec<u8> {
+    let mut v = raw_event(4, 4, 0x70004);
+    v.extend(raw_event(1, code, value));
+    v.extend(raw_event(0, 0, 0));
+    v
+  }
+
+  // A non-blocking pipe stands in for the /dev/input device.
+  pub fn pipe_reader() -> (DevInputReader, RawFd) {
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    (DevInputReader::from_fd(fds[0]), fds[1])
+  }
+
+  pub fn write_all(fd: RawFd, bytes: &[u8]) {
+    assert_eq!(write(unsafe { BorrowedFd::borrow_raw(fd) }, bytes).unwrap(), bytes.len());
+  }
+
+  #[test]
+  fn test_reader_batches() {
+    let (mut r, w) = pipe_reader();
+    assert_eq!(r.next(), Err(Errno::EAGAIN));
+
+    let mut bytes = raw_key(A as u16, 1);
+    bytes.extend(raw_key(A as u16, 2)); // autorepeat: skipped
+    bytes.extend(raw_event(1, 9999, 1)); // unknown key code: skipped
+    bytes.extend(raw_key(A as u16, 0));
+    bytes.extend(raw_key(LEFTSHIFT as u16, 1));
+    write_all(w, &bytes);
+
+    assert_eq!(r.next(), Ok(Event::Pressed(A)));
+    assert_eq!(r.next(), Ok(Event::Released(A)));
+    assert_eq!(r.next(), Ok(Event::Pressed(LEFTSHIFT)));
+    assert_eq!(r.next(), Err(Errno::EAGAIN));
+
+    // More events than fit in one read.
+    let mut bytes = Vec::new();
+    for _ in 0 .. 50 {
+      bytes.extend(raw_key(B as u16, 1));
+      bytes.extend(raw_key(B as u16, 0));
+    }
+    write_all(w, &bytes);
+    for _ in 0 .. 50 {
+      assert_eq!(r.next(), Ok(Event::Pressed(B)));
+      assert_eq!(r.next(), Ok(Event::Released(B)));
+    }
+    assert_eq!(r.next(), Err(Errno::EAGAIN));
+
+    unsafe { libc::close(w); libc::close(r.fd); }
+  }
+
+  // Time to read one key press (three raw events) and then find the device
+  // empty, as the remapping loop does on every key event. Ignored; run with
+  //   cargo +1.89.0 test --release bench_reader -- --ignored --nocapture
+  #[test]
+  #[ignore]
+  fn bench_reader_one_keystroke() {
+    let (mut r, w) = pipe_reader();
+    let press = raw_key(A as u16, 1);
+    let n = 200_000;
+    let start = Instant::now();
+    for _ in 0 .. n {
+      write_all(w, &press);
+      assert_eq!(r.next(), Ok(Event::Pressed(A)));
+      assert_eq!(r.next(), Err(Errno::EAGAIN));
+    }
+    println!("{:.0} ns per key event (including the write into the pipe)", start.elapsed().as_nanos() as f64 / n as f64);
+    unsafe { libc::close(w); libc::close(r.fd); }
+  }
+}

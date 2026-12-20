@@ -24,6 +24,7 @@ mod layout_parsing_formatting;
 mod char_production_map;
 mod physical_keyboard_layouts;
 mod complete_tests;
+mod mapper_bench;
 
 use clap::{Arg, ArgAction, Command};
 use keys::Layout;
