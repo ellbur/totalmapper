@@ -3,13 +3,13 @@
 
 use crate::keys::{Layout, Mapping, KeyCode, Pressed, Released, Event, Repeat};
 
-use std::collections::HashMap;
+use std::rc::Rc;
 
-fn final_key(trigger: &Vec<KeyCode>) -> KeyCode {
+fn final_key(trigger: &[KeyCode]) -> KeyCode {
   return trigger[trigger.len() - 1];
 }
 
-fn is_supported(trigger: &Vec<KeyCode>, pressed_keys: &Vec<KeyCode>, absorbed_keys: &Vec<KeyCode>, new_key: &KeyCode) -> bool {
+fn is_supported(trigger: &[KeyCode], pressed_keys: &[KeyCode], absorbed_keys: &[KeyCode], new_key: &KeyCode) -> bool {
   for k in trigger {
     if !((pressed_keys.contains(&k) && !absorbed_keys.contains(&k)) || k == new_key) {
       return false;
@@ -41,7 +41,8 @@ fn fails_when_released(trigger: &Vec<KeyCode>, key: &KeyCode) -> bool {
 #[derive(Debug)]
 struct State {
   input_pressed_keys: Vec<KeyCode>,
-  active_mappings: Vec<Mapping>,
+  // Shared with the layout, so activating a mapping does not copy it.
+  active_mappings: Vec<Rc<Mapping>>,
   pass_through_keys: Vec<KeyCode>,
   mapped_output_keys: Vec<KeyCode>,
   mapped_absorbed_keys: Vec<KeyCode>,
@@ -70,12 +71,23 @@ impl State {
   }
 }
 
+// Mappings grouped by the final key of their `from`, indexed by key code,
+// so finding the candidates for a pressed key is a single array lookup.
 struct HashedLayout {
-  mappings: HashMap<KeyCode, Vec<Mapping>>
+  mappings: Vec<Vec<Rc<Mapping>>>
+}
+
+impl HashedLayout {
+  fn get(&self, k: &KeyCode) -> Option<&Vec<Rc<Mapping>>> {
+    match self.mappings.get(*k as usize) {
+      Some(ms) if !ms.is_empty() => Some(ms),
+      _ => None
+    }
+  }
 }
 
 fn make_hashed_layout(layout: &Layout) -> HashedLayout {
-  let mut mappings: HashMap<KeyCode, Vec<Mapping>> = HashMap::new();
+  let mut mappings: Vec<Vec<Rc<Mapping>>> = Vec::new();
 
   for mapping in &layout.mappings {
     for i in 0 .. mapping.from.len() {
@@ -96,16 +108,12 @@ fn make_hashed_layout(layout: &Layout) -> HashedLayout {
   }
   
   for mapping in &layout.mappings {
-    let last = final_key(&mapping.from);
+    let last = final_key(&mapping.from) as usize;
     
-    match mappings.get_mut(&last) {
-      None => {
-        mappings.insert(last, vec![mapping.clone()]);
-      },
-      Some(existing) => {
-        existing.push(mapping.clone());
-      }
+    if mappings.len() <= last {
+      mappings.resize_with(last + 1, Vec::new);
     }
+    mappings[last].push(Rc::new(mapping.clone()));
   }
   
   HashedLayout { mappings }
@@ -270,7 +278,7 @@ fn release_action_mappings(state: &mut State) -> Vec<Event> {
   events
 }
 
-fn add_new_mapping(state: &mut State, new_key: &KeyCode, m: &Mapping) -> StepResult {
+fn add_new_mapping(state: &mut State, new_key: &KeyCode, m: &Rc<Mapping>) -> StepResult {
   let mut events: Vec<Event> = Vec::new();
   
   let pass_through_keys = &mut state.pass_through_keys;
@@ -340,7 +348,7 @@ fn add_new_mapping(state: &mut State, new_key: &KeyCode, m: &Mapping) -> StepRes
     state.absorption_exempt_keys.extend(&m.absorbing_except_next);
   }
   
-  state.active_mappings.push(m.clone());
+  state.active_mappings.push(Rc::clone(m));
   
   let mut res = StepResult {
     events,
@@ -434,7 +442,7 @@ fn release_absorbed_keys(state: &mut State) -> Vec<Event> {
 }
 
 fn newly_press(mapper: &mut Mapper, k: KeyCode) -> StepResult {
-  let mappings = &mapper.layout.mappings;
+  let layout = &mapper.layout;
   let mut state = &mut mapper.state;
   
   let mut res: StepResult = StepResult::empty();
@@ -453,8 +461,8 @@ fn newly_press(mapper: &mut Mapper, k: KeyCode) -> StepResult {
     state.pressed_since.push((k, vec![]));
   }
   
-  if let Some(mappings) = mappings.get(&k) {
-    let absorbed_keys = {
+  if let Some(mappings) = layout.get(&k) {
+    let absorbed_keys: Vec<KeyCode> = {
       if is_absorption_exempt(state, &k) {
         vec![]
       }
