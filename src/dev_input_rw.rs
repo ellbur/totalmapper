@@ -28,7 +28,10 @@ pub struct DevInputReader {
   buf: Box<[u8; READ_BATCH_EVENTS * size_of::<input_event>()]>,
   // Unconsumed events are buf[pos .. len].
   pos: usize,
-  len: usize
+  len: usize,
+  // For next_after_poll(): whether a read() is still allowed before the
+  // next poll wakeup.
+  may_read: bool
 }
 
 pub enum Exclusion {
@@ -40,10 +43,35 @@ pub enum Exclusion {
 }
 
 impl DevInputReader {
+  // Returns the next key event, reading from the device as needed.
   pub fn next(self: &mut DevInputReader) -> Result<Event, Error> {
+    self.next_impl(false)
+  }
+  
+  // Tells the reader that a level-triggered poll() just reported the device
+  // as readable, so next_after_poll() may make one read().
+  pub fn polled(self: &mut DevInputReader) {
+    self.may_read = true;
+  }
+  
+  // Like next(), but makes at most one read() per call to polled(): once
+  // that read's events are used up it returns EAGAIN instead of reading
+  // again just to find the device empty. Only correct with a
+  // level-triggered poll(), which wakes again at once if events are left.
+  pub fn next_after_poll(self: &mut DevInputReader) -> Result<Event, Error> {
+    self.next_impl(true)
+  }
+  
+  fn next_impl(self: &mut DevInputReader, once_per_poll: bool) -> Result<Event, Error> {
     let size = size_of::<input_event>();
     loop {
       if self.pos + size > self.len {
+        if once_per_poll {
+          if !self.may_read {
+            return Err(Errno::EAGAIN);
+          }
+          self.may_read = false;
+        }
         self.pos = 0;
         self.len = 0;
         self.len = read(unsafe { BorrowedFd::borrow_raw(self.fd) }, &mut self.buf[..])?;
@@ -70,7 +98,7 @@ impl DevInputReader {
   }
   
   pub fn from_fd(fd: RawFd) -> DevInputReader {
-    DevInputReader { fd, buf: Box::new([0; READ_BATCH_EVENTS * size_of::<input_event>()]), pos: 0, len: 0 }
+    DevInputReader { fd, buf: Box::new([0; READ_BATCH_EVENTS * size_of::<input_event>()]), pos: 0, len: 0, may_read: false }
   }
   
   pub fn open(path: &Path, exclusion: Exclusion, nonblock: bool) -> Result<DevInputReader, Error> {
@@ -155,6 +183,11 @@ pub struct DevInputWriter {
 }
 
 impl DevInputWriter {
+  #[cfg(test)]
+  pub fn from_fd(fd: RawFd) -> DevInputWriter {
+    DevInputWriter { fd }
+  }
+  
   pub fn open() -> Result<DevInputWriter, Error> {
     let fdo = open("/dev/uinput", OFlag::O_WRONLY | OFlag::O_NONBLOCK, Mode::empty())?.into_raw_fd();
 
@@ -236,12 +269,12 @@ impl DevInputWriter {
 
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
   use super::*;
   use crate::keys::KeyCode::*;
   use std::time::Instant;
 
-  fn raw_event(type_: u16, code: u16, value: i32) -> Vec<u8> {
+  pub fn raw_event(type_: u16, code: u16, value: i32) -> Vec<u8> {
     let mut v = vec![0u8; 16];
     v.extend(type_.to_ne_bytes());
     v.extend(code.to_ne_bytes());
@@ -250,7 +283,7 @@ mod tests {
   }
 
   // A key event as a keyboard sends it: scan code, key, sync.
-  fn raw_key(code: u16, value: i32) -> Vec<u8> {
+  pub fn raw_key(code: u16, value: i32) -> Vec<u8> {
     let mut v = raw_event(4, 4, 0x70004);
     v.extend(raw_event(1, code, value));
     v.extend(raw_event(0, 0, 0));
@@ -258,13 +291,13 @@ mod tests {
   }
 
   // A non-blocking pipe stands in for the /dev/input device.
-  fn pipe_reader() -> (DevInputReader, RawFd) {
+  pub fn pipe_reader() -> (DevInputReader, RawFd) {
     let mut fds = [0; 2];
     assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
     (DevInputReader::from_fd(fds[0]), fds[1])
   }
 
-  fn write_all(fd: RawFd, bytes: &[u8]) {
+  pub fn write_all(fd: RawFd, bytes: &[u8]) {
     assert_eq!(write(unsafe { BorrowedFd::borrow_raw(fd) }, bytes).unwrap(), bytes.len());
   }
 
