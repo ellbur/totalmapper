@@ -1,13 +1,60 @@
 name: release
 
+# A release is made in either of two ways:
+#  * Push to main a commit that changes the version in Cargo.toml. If there
+#    is no tag v<version> yet, this workflow builds the assets, creates the
+#    tag on that commit and publishes the release. Nothing but a push to
+#    main is needed.
+#  * Push a tag vX.Y.Z yourself (the older way); the release is made for it.
+# Running it by hand (workflow_dispatch) only builds the assets.
+
 on:
   push:
+    branches: [main]
+    paths: ['Cargo.toml', '.github/workflows/release.yml']
     tags: ['v*.*.*']
   workflow_dispatch:
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      release: ${{ steps.decide.outputs.release }}
+      tag: ${{ steps.decide.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: decide
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version=1 | jq -r '.packages[0].version')
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "Tag push: releasing ${GITHUB_REF_NAME}"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="v${version}"
+            if git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null; then
+              echo "${tag} already exists: nothing to release"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "New version on main: releasing ${tag}"
+              echo "build=true" >> "$GITHUB_OUTPUT"
+              echo "release=true" >> "$GITHUB_OUTPUT"
+              echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Build only"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
   static:
     name: static-${{ matrix.arch }}
+    needs: version
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +82,8 @@ jobs:
 
   deb:
     name: deb-${{ matrix.codename }}
+    needs: version
+    if: needs.version.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -52,8 +101,8 @@ jobs:
           path: target/debian/*.deb
 
   release:
-    needs: [static, deb]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, static, deb]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -64,6 +113,9 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          # On a push to main this creates the tag, on the pushed commit.
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           fail_on_unmatched_files: true
           files: |
             dist/*.tar.gz
