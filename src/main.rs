@@ -28,6 +28,7 @@ mod mapper_bench;
 
 use clap::{Arg, ArgAction, Command};
 use keys::Layout;
+use udev_utils::ServiceMode;
 
 fn main() {
   let mut app =
@@ -66,7 +67,7 @@ fn main() {
           .long("auto-all-keyboards")
           .action(ArgAction::SetTrue)
           .help_heading("DEVICE SELECTION")
-          .help("Automatically remap keyboards as they are plugged in. Useful on systems that don't use systemd.")
+          .help("Automatically remap keyboards as they are plugged in. Useful on systems that don't use systemd. To run this way as a systemd service, use `totalmapper add_systemd_service --auto-all-keyboards`.")
         )
         .arg(Arg::new("default_layout")
           .long("default-layout")
@@ -154,7 +155,7 @@ fn main() {
         )
       )
       .subcommand(Command::new("add_systemd_service")
-        .about("Add (or update, if one exists) a rule in /etc/udev/rules.d/ and service in /etc/systemd/system/ to start totalmapper when a new keyboard is plugged in. Add --and-start option to also start it for keyboards already plugged in. Must be run as root.")
+        .about("Add (or update, if one exists) a rule in /etc/udev/rules.d/ and service in /etc/systemd/system/ to start totalmapper when a new keyboard is plugged in. Add --and-start option to also start it for keyboards already plugged in. If the udev rule misses keyboards on your computer, use --auto-all-keyboards. Must be run as root.")
         .arg(Arg::new("default_layout")
           .long("default-layout")
           .value_name("NAME")
@@ -172,6 +173,12 @@ fn main() {
           .action(ArgAction::SetTrue)
           .help_heading("RUNNING")
           .help("Also start the service for all existing keyboards")
+        )
+        .arg(Arg::new("auto_all_keyboards")
+          .long("auto-all-keyboards")
+          .action(ArgAction::SetTrue)
+          .help_heading("DEVICE SELECTION")
+          .help("Instead of using a udev rule to start a service for each keyboard, install a single service (totalmapper-auto.service) that starts at boot and watches /dev/input for keyboards itself. Replaces the udev rule if there is one; run again without this option to switch back.")
         )
         .arg(Arg::new("exclude")
           .long("exclude")
@@ -327,20 +334,30 @@ fn main() {
           .map(|vals| vals.map(|s| s.as_str()).collect())
           .unwrap_or_default();
 
-        match udev_utils::add_systemd_service(&layout, excludes.into_iter()) {
+        let mode = if m.get_flag("auto_all_keyboards") {
+          ServiceMode::AutoAllKeyboards
+        }
+        else {
+          ServiceMode::UdevRule
+        };
+
+        match udev_utils::add_systemd_service(&layout, excludes.into_iter(), mode) {
           Err(msg) => {
             println!("{}", msg);
             std::process::exit(1);
           },
           Ok(_) => {
             if m.get_flag("and_start") {
-              match udev_utils::start_systemd_service() {
+              match udev_utils::start_systemd_service(mode) {
                 Err(msg) => {
                   println!("{}", msg);
                   std::process::exit(1);
                 },
                 Ok(_) => ()
               };
+            }
+            else if mode == ServiceMode::AutoAllKeyboards {
+              println!("The service will start at the next boot. To start it now, run `systemctl restart totalmapper-auto.service` or add --and-start.");
             }
           }
         }

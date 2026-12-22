@@ -24,18 +24,64 @@ fn convert_json_error<T>(whats_happening: &str, res: Result<T, serde_json::Error
   }
 }
 
-pub fn add_systemd_service<'s, I: Iterator<Item=&'s str>>(layout: &Layout, excludes: I) -> Result<(), String> {
+const UDEV_RULE_PATH: &str = "/etc/udev/rules.d/80-totalmapper.rules";
+const PER_KEYBOARD_SERVICE_PATH: &str = "/etc/systemd/system/totalmapper@.service";
+const PER_KEYBOARD_INSTANCES: &str = "totalmapper@*.service";
+const AUTO_SERVICE_PATH: &str = "/etc/systemd/system/totalmapper-auto.service";
+const AUTO_SERVICE: &str = "totalmapper-auto.service";
+
+/// How the systemd service finds keyboards.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ServiceMode {
+  /// A udev rule starts one service per keyboard.
+  UdevRule,
+  /// One service, started at boot, watches for keyboards itself.
+  AutoAllKeyboards
+}
+
+pub fn add_systemd_service<'s, I: Iterator<Item=&'s str>>(layout: &Layout, excludes: I, mode: ServiceMode) -> Result<(), String> {
   check_usr_bin_totalmapper_exists();
   write_layout_to_global_config(layout)?;
   create_input_group_if_necessary()?;
   create_user_if_necessary()?;
   set_permissions_if_necessary()?;
   create_perm_udev_rule()?;
-  write_udev_rule()?;
-  write_systemd_service(excludes)?;
-  refresh_udev()?;
-  refresh_systemd()?;
+  
+  // Each mode removes the other's files and stops its services, so that the
+  // two never compete for the same keyboard.
+  match mode {
+    ServiceMode::UdevRule => {
+      if Path::new(AUTO_SERVICE_PATH).exists() {
+        run_systemctl(&["disable", "--now", AUTO_SERVICE])?;
+        remove_file_if_exists(AUTO_SERVICE_PATH)?;
+      }
+      write_udev_rule()?;
+      write_systemd_service(PER_KEYBOARD_SERVICE_PATH, &build_service_text(excludes))?;
+      refresh_udev()?;
+      refresh_systemd()?;
+    },
+    ServiceMode::AutoAllKeyboards => {
+      let had_udev_rule = Path::new(UDEV_RULE_PATH).exists() || Path::new(PER_KEYBOARD_SERVICE_PATH).exists();
+      remove_file_if_exists(UDEV_RULE_PATH)?;
+      refresh_udev()?;
+      if had_udev_rule {
+        run_systemctl(&["stop", PER_KEYBOARD_INSTANCES])?;
+        remove_file_if_exists(PER_KEYBOARD_SERVICE_PATH)?;
+      }
+      write_systemd_service(AUTO_SERVICE_PATH, &build_auto_service_text(excludes))?;
+      refresh_systemd()?;
+      run_systemctl(&["enable", AUTO_SERVICE])?;
+    }
+  }
+  
   Ok(())
+}
+
+fn remove_file_if_exists(path: &str) -> Result<(), String> {
+  match std::fs::remove_file(path) {
+    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Error removing {}: {}", path, e)),
+    _ => Ok(())
+  }
 }
 
 fn find_program(cmd: &str) -> Result<String, String> {
@@ -260,7 +306,7 @@ fn create_user_if_necessary() -> Result<(), String> {
 }
 
 fn write_udev_rule() -> Result<(), String> {
-  let path = "/etc/udev/rules.d/80-totalmapper.rules";
+  let path = UDEV_RULE_PATH;
   let mut out_file = match OpenOptions::new()
     .truncate(true).read(false).create(true).write(true)
     .open(path)
@@ -286,8 +332,7 @@ fn write_udev_rule() -> Result<(), String> {
   Ok(())
 }
 
-fn write_systemd_service<'s, I: Iterator<Item = &'s str>>(excludes: I) -> Result<(), String> {
-  let path = "/etc/systemd/system/totalmapper@.service";
+fn write_systemd_service(path: &str, text: &str) -> Result<(), String> {
   let mut out_file = match OpenOptions::new()
     .truncate(true).read(false).create(true).write(true)
     .open(path)
@@ -303,7 +348,7 @@ fn write_systemd_service<'s, I: Iterator<Item = &'s str>>(excludes: I) -> Result
     Ok(out_file) => out_file
   };
    
-  match out_file.write(build_service_text(excludes).as_bytes()) {
+  match out_file.write(text.as_bytes()) {
     Err(err) => return Err(format!("{}", err)),
     Ok(_) => ()
   };
@@ -323,6 +368,30 @@ fn build_service_text<'s, I: Iterator<Item = &'s str>>(excludes: I) -> String {
      User=totalmapper\n\
      Group=input\n\
      ExecStart=/usr/bin/totalmapper remap --verbose --layout-file /etc/totalmapper.json --only-if-keyboard {} --dev-file /%I\n",
+    exclude_text
+  )
+}
+
+// Restarts without limit because this one process serves every keyboard, and
+// nothing else would start it again before the next boot.
+fn build_auto_service_text<'s, I: Iterator<Item = &'s str>>(excludes: I) -> String {
+  let exclude_text = build_exclude_text(excludes);
+  
+  format!(
+    "[Unit]\n\
+     Description=Totalmapper (all keyboards)\n\
+     StartLimitIntervalSec=0\n\
+     \n\
+     [Service]\n\
+     Type=simple\n\
+     User=totalmapper\n\
+     Group=input\n\
+     ExecStart=/usr/bin/totalmapper remap --verbose --layout-file /etc/totalmapper.json --auto-all-keyboards {}\n\
+     Restart=on-failure\n\
+     RestartSec=1\n\
+     \n\
+     [Install]\n\
+     WantedBy=multi-user.target\n",
     exclude_text
   )
 }
@@ -396,34 +465,34 @@ fn refresh_systemd() -> Result<(), String> {
   Ok(())
 }
 
-pub fn start_systemd_service() -> Result<(), String> {
+fn run_systemctl(args: &[&str]) -> Result<(), String> {
+  match Command::new(find_program("systemctl")?).args(args).status() {
+    Err(e) => Err(format!("Failed to run systemctl: {}", e)),
+    Ok(c) => match c.code() {
+      Some(0) => Ok(()),
+      Some(4) => Err("Permission denied running systemctl. Likely you need to run this as root.".to_string()),
+      Some(code) => Err(format!("systemctl {} failed with code {}", args.join(" "), code)),
+      None => Err("systemctl terminated by signal".to_string())
+    }
+  }
+}
+
+pub fn start_systemd_service(mode: ServiceMode) -> Result<(), String> {
+  match mode {
+    ServiceMode::UdevRule => start_per_keyboard_services(),
+    // restart, not start, so that a service already running gets the new layout
+    ServiceMode::AutoAllKeyboards => run_systemctl(&["restart", AUTO_SERVICE])
+  }
+}
+
+fn start_per_keyboard_services() -> Result<(), String> {
   for k in convert_io_error("listing keyboards", list_keyboards(false))? {
     if let Some(p) = k.dev_path.to_str() {
       eprintln!("Starting for {}", p);
       let escaped_p = p.replace('/', "-");
       let mut unit = "totalmapper@".to_string();
       unit.push_str(&escaped_p);
-      match Command::new(find_program("systemctl")?).args(&["start", &unit]).status() {
-        Err(e) => {
-          Err(format!("Failed to run systemctl: {}", e))
-        },
-        Ok(c) => {
-          if let Some(code) = c.code() {
-            if code == 4 {
-              Err("Permission denied running systemctl. Likely you need to run this as root.".to_string())
-            }
-            else if code == 0 {
-              Ok(())
-            }
-            else {
-              Err(format!("systemctl failed with code {}", code))
-            }
-          }
-          else {
-            Err("systemctl terminated by signal".to_string())
-          }
-        }
-      }?;
+      run_systemctl(&["start", &unit])?;
     }
     else {
       eprintln!("WARNING: failed to start for {:?} because couldn't handle non-UTF8 path", k.dev_path);
@@ -435,7 +504,7 @@ pub fn start_systemd_service() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-  use crate::udev_utils::{systemd_arg_escape, build_exclude_text};
+  use crate::udev_utils::{systemd_arg_escape, build_exclude_text, build_auto_service_text};
 
   #[test]
   fn test_escaping_1() {
@@ -448,6 +517,13 @@ mod tests {
   fn test_excludes_1() {
     let excludes = vec!["*Mouse*", "*Switch*"];
     assert_eq!(build_exclude_text(excludes.into_iter()), "--exclude \\x2aMouse\\x2a --exclude \\x2aSwitch\\x2a");
+  }
+  
+  #[test]
+  fn test_auto_service_text() {
+    let text = build_auto_service_text(vec!["Dell Mouse"].into_iter());
+    assert!(text.contains("\nExecStart=/usr/bin/totalmapper remap --verbose --layout-file /etc/totalmapper.json --auto-all-keyboards --exclude Dell\\sMouse\n"));
+    assert!(text.contains("\n[Install]\nWantedBy=multi-user.target\n"));
   }
 }
 

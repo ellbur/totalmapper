@@ -103,6 +103,8 @@ impl DevInputReader {
   
   pub fn open(path: &Path, exclusion: Exclusion, nonblock: bool) -> Result<DevInputReader, Error> {
     let fd = open(path, if nonblock {OFlag::O_RDONLY | OFlag::O_NONBLOCK} else {OFlag::O_RDONLY}, Mode::empty())?.into_raw_fd();
+    // Owns fd from here on, so it is closed if grabbing the device fails.
+    let reader = DevInputReader::from_fd(fd);
     
     match exclusion {
       Exclusion::NoExclusion => { },
@@ -123,7 +125,16 @@ impl DevInputReader {
       }
     };
     
-    Ok(DevInputReader::from_fd(fd))
+    Ok(reader)
+  }
+}
+
+// Closing also releases the grab. This matters with --auto-all-keyboards,
+// where the process outlives the device: a keyboard left grabbed but not read
+// would be dead.
+impl Drop for DevInputReader {
+  fn drop(&mut self) {
+    unsafe { libc::close(self.fd); }
   }
 }
 
@@ -267,6 +278,13 @@ impl DevInputWriter {
   }
 }
 
+// Closing also removes the virtual keyboard.
+impl Drop for DevInputWriter {
+  fn drop(&mut self) {
+    unsafe { libc::close(self.fd); }
+  }
+}
+
 
 #[cfg(test)]
 pub mod tests {
@@ -302,6 +320,17 @@ pub mod tests {
   }
 
   #[test]
+  fn test_reader_closes_fd() {
+    let (r, w) = pipe_reader();
+    drop(r);
+    // With the read end closed, poll() on the write end reports POLLERR.
+    let mut p = libc::pollfd { fd: w, events: 0, revents: 0 };
+    assert_eq!(unsafe { libc::poll(&mut p, 1, 0) }, 1);
+    assert!(p.revents & libc::POLLERR != 0);
+    unsafe { libc::close(w); }
+  }
+
+  #[test]
   fn test_reader_batches() {
     let (mut r, w) = pipe_reader();
     assert_eq!(r.next(), Err(Errno::EAGAIN));
@@ -331,7 +360,7 @@ pub mod tests {
     }
     assert_eq!(r.next(), Err(Errno::EAGAIN));
 
-    unsafe { libc::close(w); libc::close(r.fd); }
+    unsafe { libc::close(w); }
   }
 
   // Time to read one key press (three raw events) and then find the device
@@ -350,6 +379,6 @@ pub mod tests {
       assert_eq!(r.next(), Err(Errno::EAGAIN));
     }
     println!("{:.0} ns per key event (including the write into the pipe)", start.elapsed().as_nanos() as f64 / n as f64);
-    unsafe { libc::close(w); libc::close(r.fd); }
+    unsafe { libc::close(w); }
   }
 }
