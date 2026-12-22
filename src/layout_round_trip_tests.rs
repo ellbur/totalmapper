@@ -1,8 +1,10 @@
 // vim: shiftwidth=2
 
 //! Checks that no part of a layout is lost on its way to the mapper: parsing
-//! and formatting the JSON syntax, interpreting it, and the save and reload
-//! that `add_systemd_service` and its service do with /etc/totalmapper.json.
+//! and formatting the JSON syntax, interpreting it, and saving and reloading
+//! /etc/totalmapper.json for the systemd service. That file now holds the
+//! layout as written, but up to version 1.8.1 it held the interpreted layout,
+//! and those files must keep loading.
 //!
 //! The struct literals here deliberately list every field, without
 //! `..Default::default()`, and the matches have no `_` arm. That way adding a
@@ -20,7 +22,7 @@ fn parse(text: &str) -> f::Layout {
   parse_layout_from_json(&serde_json::from_str(text).unwrap()).unwrap()
 }
 
-/// What `add_systemd_service` writes, loaded the way the service loads it.
+/// What `add_systemd_service` wrote up to version 1.8.1, loaded again.
 fn save_and_reload(layout: &s::Layout) -> s::Layout {
   convert(&parse(&serde_json::to_string_pretty(layout).unwrap())).unwrap()
 }
@@ -289,7 +291,7 @@ fn default_layouts_survive_formatting_and_saving() {
 }
 
 #[test]
-fn angle_brackets_without_lifting_shift_when_saved_for_systemd() {
+fn angle_brackets_without_lifting_shift_when_saved_interpreted() {
   use s::Event::{Pressed, Released};
   let layout = save_and_reload(&convert(&parse(SUPER_DVORAK)).unwrap());
   let mut mapper = crate::key_transforms::Mapper::for_layout(&layout);
@@ -298,4 +300,20 @@ fn angle_brackets_without_lifting_shift_when_saved_for_systemd() {
     output.extend(mapper.step(ev).events);
   }
   assert_eq!(output, vec![Pressed(LEFTSHIFT), Pressed(COMMA), Released(COMMA), Pressed(DOT), Released(DOT)]);
+}
+
+#[test]
+fn default_layouts_survive_being_saved_for_systemd() {
+  use crate::layout_loading::{load_default_layout, load_layout_from_file};
+  let path = std::env::temp_dir().join(format!("totalmapper-test-{}.json", std::process::id()));
+  let path = path.to_str().unwrap();
+  for (name, text) in DEFAULT_LAYOUTS.iter() {
+    let original = load_default_layout(name).unwrap();
+    crate::udev_utils::write_layout_source(path, &original.source).unwrap();
+    let reloaded = load_layout_from_file(path);
+    std::fs::remove_file(path).unwrap();
+    let reloaded = reloaded.unwrap();
+    assert_eq!(reloaded.source.trim_end(), text.trim_end(), "layout: {}", name);
+    assert_eq!(reloaded.layout.mappings, original.layout.mappings, "layout: {}", name);
+  }
 }

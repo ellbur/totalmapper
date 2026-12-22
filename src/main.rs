@@ -29,7 +29,7 @@ mod layout_round_trip_tests;
 mod mapper_bench;
 
 use clap::{Arg, ArgAction, Command};
-use keys::Layout;
+use layout_loading::LoadedLayout;
 
 fn main() {
   let mut app =
@@ -195,7 +195,7 @@ fn main() {
         println!("{}", msg);
         std::process::exit(1);
       },
-      Ok(layout) => {
+      Ok(LoadedLayout { layout, .. }) => {
         let dev_files: Option<Vec<&str>> = m.get_many::<String>("dev_file")
           .map(|vals| vals.map(|s| s.as_str()).collect());
         let all_keyboards = m.get_flag("all_keyboards");
@@ -329,7 +329,7 @@ fn main() {
           .map(|vals| vals.map(|s| s.as_str()).collect())
           .unwrap_or_default();
 
-        match udev_utils::add_systemd_service(&layout, excludes.into_iter()) {
+        match udev_utils::add_systemd_service(&layout.source, excludes.into_iter()) {
           Err(msg) => {
             println!("{}", msg);
             std::process::exit(1);
@@ -354,7 +354,7 @@ fn main() {
   }
 }
 
-fn load_layout(default_layout: &Option<&str>, layout_file: &Option<&str>) -> Result<Layout, String> {
+fn load_layout(default_layout: &Option<&str>, layout_file: &Option<&str>) -> Result<LoadedLayout, String> {
   match (default_layout, layout_file) {
     (None, None) => {
       Err("Error: no layout specified. Use --default-layout or --layout-file.".to_string())
@@ -362,24 +362,7 @@ fn load_layout(default_layout: &Option<&str>, layout_file: &Option<&str>) -> Res
     (Some(_), Some(_)) => {
       Err("Error: use either --default-layout or --layout-file, not both.".to_string())
     },
-    (Some(name), None) => {
-      match (*default_fancy_layouts::DEFAULT_LAYOUTS).get(&name.to_string()) {
-        None => Err(format!("Error: no builtin layout named {}", name)),
-        Some(layout) => Ok(
-          fancy_layout_interpreting::convert(
-            &layout_parsing_formatting::parse_layout_from_json(
-              &serde_json::from_str(layout).unwrap()
-            ).unwrap()
-          ).unwrap()
-        )
-      }
-    },
-    (None, Some(path)) => {
-      match layout_loading::load_layout_from_file(path) {
-        Err(err) => Err(err),
-        Ok(layout) => Ok(layout)
-      }
-    }
+    (Some(name), None) => layout_loading::load_default_layout(name),
+    (None, Some(path)) => layout_loading::load_layout_from_file(path)
   }
 }
-

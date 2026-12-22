@@ -2,7 +2,6 @@
 // vim: shiftwidth=2
 
 use crate::keys::Layout;
-use std::fs::OpenOptions;
 
 fn convert_io_error<T>(whats_happening: &str, res: Result<T, std::io::Error>) -> Result<T, String> {
   match res {
@@ -18,25 +17,30 @@ fn convert_json_error<T>(whats_happening: &str, res: Result<T, serde_json::Error
   }
 }
 
-pub fn load_layout_from_file(path: &str) -> Result<Layout, String> {
-  let file_in =
-    convert_io_error(
-      format!("reading {}", path).as_str(),
-      OpenOptions::new()
-        .truncate(false).read(true).create(false).write(false)
-        .open(path)
-    )?;
-      
-  let buf_reader = std::io::BufReader::new(file_in);
-  
-  crate::fancy_layout_interpreting::convert(
-    &crate::layout_parsing_formatting::parse_layout_from_json(
-      &convert_json_error(
-        format!("parsing {}", path).as_str(),
-        serde_json::from_reader(buf_reader)
-      )?
-    )?
-  )
+pub struct LoadedLayout {
+  /// The JSON text the layout was loaded from, exactly as written
+  pub source: String,
+  pub layout: Layout
+}
+
+pub fn load_layout_from_file(path: &str) -> Result<LoadedLayout, String> {
+  let source = convert_io_error(format!("reading {}", path).as_str(), std::fs::read_to_string(path))?;
+  load_layout_from_text(source, path)
+}
+
+pub fn load_default_layout(name: &str) -> Result<LoadedLayout, String> {
+  match crate::default_fancy_layouts::DEFAULT_LAYOUTS.get(name) {
+    None => Err(format!("Error: no builtin layout named {}", name)),
+    Some(source) => load_layout_from_text(source.to_string(), name)
+  }
+}
+
+fn load_layout_from_text(source: String, name: &str) -> Result<LoadedLayout, String> {
+  let json = convert_json_error(format!("parsing {}", name).as_str(), serde_json::from_str(&source))?;
+  let layout = crate::fancy_layout_interpreting::convert(
+    &crate::layout_parsing_formatting::parse_layout_from_json(&json)?
+  )?;
+  Ok(LoadedLayout { source, layout })
 }
 
 #[cfg(test)]

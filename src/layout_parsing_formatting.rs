@@ -696,8 +696,8 @@ fn parse_repeat_interval_ms(v: &Value) -> Result<i32, String> {
   }
 }
 
-/// `add_systemd_service` saves the layout to /etc/totalmapper.json already
-/// interpreted, with the `except_next` keys in a separate
+/// Up to version 1.8.1, `add_systemd_service` saved the layout to
+/// /etc/totalmapper.json already interpreted, with the `except_next` keys in a separate
 /// `absorbing_except_next` list (see `keys::Mapping`), so accept that too.
 fn parse_mapping_absorbing(mapping_values: &Map<String, Value>) -> Result<Absorbing, String> {
   let mut absorbing = parse_absorbing(&mapping_values.get("absorbing"))?;
