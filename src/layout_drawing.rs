@@ -16,8 +16,12 @@ use KeyCode::*;
 const KEY_WIDTH: usize = 5;
 const TOTAL_WIDTH: usize = 15*KEY_WIDTH + 1;
 
+/// The home keys, which have a bump on a physical keyboard.
+const BUMP_KEYS: [KeyCode; 2] = [F, J];
+
 const LEGEND: &str = "\
 Keys are placed as on a QWERTY keyboard and show what they type.
+====   borders the keys with a bump (F and J on QWERTY)
 ####   held down to reach the layer
 blank  nothing specific to this layer
 none   does nothing
@@ -336,13 +340,19 @@ fn draw_layer(layer: &Layer) -> String {
 
 fn draw_border(above: &[(KeyCode, usize)], below: &[(KeyCode, usize)]) -> String {
   let mut line = vec!['-'; TOTAL_WIDTH];
-  line[TOTAL_WIDTH - 1] = '+';
+  let mut corners = vec![TOTAL_WIDTH - 1];
   for row in &[above, below] {
     let mut x = 0;
-    for (_, width) in row.iter() {
-      line[x] = '+';
+    for (key, width) in row.iter() {
+      corners.push(x);
+      if BUMP_KEYS.contains(key) {
+        line[x .. x + width].fill('=');
+      }
       x += width;
     }
+  }
+  for x in corners {
+    line[x] = '+';
   }
   line.push('\n');
   line.into_iter().collect()
@@ -509,9 +519,9 @@ mod tests {
 CAPSLOCK
 +-------+----+----+----+----+----+----+----+----+----+----+----+----+------+
 |       |    |    |    |    |    |    |PgUp| Up |    |    |    |    |      |
-+-------++---++---++---++---++---++---++---++---++---++---++---++---+------+
++-------++---++---++---++===++---++---++===++---++---++---++---++---+------+
 |########|    |    |    |    |    |Home|Left|Down|Rght|End |    |          |
-+--------+-+--+-+--+-+--+-+--+-+--+-+--+-+--+-+--+-+--+-+--+-+--+----------+
++--------+-+--+-+--+-+--+=+==+-+--+-+--+=+==+-+--+-+--+-+--+-+--+----------+
 |          |    |    |    |    |    |Ctrl|    |Ctrl|    |    |             |
 |          |    |    |    |    |    |Left|PgDn|Rght|    |    |             |
 +----------+----+----+----+----+----+----+----+----+----+----+-------------+
