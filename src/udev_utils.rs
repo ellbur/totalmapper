@@ -17,6 +17,15 @@ fn convert_io_error<T>(whats_happening: &str, res: Result<T, std::io::Error>) ->
 }
 
 const UDEV_RULE_PATH: &str = "/etc/udev/rules.d/80-totalmapper.rules";
+// The rule only leaves out devices that totalmapper would skip anyway, by two
+// checks that must stay in line with keyboard_listing.rs:
+//  * Devices made through uinput, including totalmapper's own keyboards, live
+//    in /devices/virtual/input/.
+//  * A key mask whose last word is 0 has none of the keys 1 to 63, which
+//    include all the letters, so it cannot pass the test for normal keys. This
+//    covers most mice, power buttons and lid switches. Mice that also have
+//    keyboard keys still get a service, and totalmapper decides.
+const UDEV_RULE: &str = "KERNEL==\"event*\", ACTION==\"add\", DEVPATH!=\"/devices/virtual/input/*\", ATTR{device/capabilities/key}!=\"0|* 0\", TAG+=\"systemd\", ENV{SYSTEMD_WANTS}=\"totalmapper@%N.service\"\n";
 const PER_KEYBOARD_SERVICE_PATH: &str = "/etc/systemd/system/totalmapper@.service";
 const PER_KEYBOARD_INSTANCES: &str = "totalmapper@*.service";
 const AUTO_SERVICE_PATH: &str = "/etc/systemd/system/totalmapper-auto.service";
@@ -302,9 +311,7 @@ fn write_udev_rule() -> Result<(), String> {
     Ok(out_file) => out_file
   };
   
-  match out_file.write(
-    "KERNEL==\"event*\", ACTION==\"add\", TAG+=\"systemd\", ENV{SYSTEMD_WANTS}=\"totalmapper@%N.service\"\n".as_bytes()
-  ) {
+  match out_file.write(UDEV_RULE.as_bytes()) {
     Err(err) => return Err(format!("{}", err)),
     Ok(_) => ()
   };
