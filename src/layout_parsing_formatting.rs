@@ -118,7 +118,7 @@ fn parse_mapping_from_json(mapping_v: &Value) -> Result<Mapping, String> {
             match to {
               SingleOrAliasToKeys::Single(to) => {
                 let repeat = parse_single_repeat(&mapping_values.get("repeat"))?;
-                let absorbing = parse_absorbing(&mapping_values.get("absorbing"))?;
+                let absorbing = parse_mapping_absorbing(mapping_values)?;
                 for m in &absorbing.modifiers {
                   if !from.modifiers.contains(m) {
                     return Err(format!("Error in mapping {}: absorbed modifier {} does not appear on `from` side", mapping_v, m));
@@ -158,7 +158,7 @@ fn parse_mapping_from_json(mapping_v: &Value) -> Result<Mapping, String> {
               _ => ()
             };
             
-            let absorbing = parse_absorbing(&mapping_values.get("absorbing"))?;
+            let absorbing = parse_mapping_absorbing(mapping_values)?;
             for m in &absorbing.modifiers {
               if !from.modifiers.contains(m) {
                 return Err(format!("Error in mapping {}: absorbed modifier {} does not appear on `from` side", mapping_v, m));
@@ -696,6 +696,27 @@ fn parse_repeat_interval_ms(v: &Value) -> Result<i32, String> {
   }
 }
 
+/// Up to version 1.8.1, `add_systemd_service` saved the layout to
+/// /etc/totalmapper.json already interpreted, with the `except_next` keys in a separate
+/// `absorbing_except_next` list (see `keys::Mapping`), so accept that too.
+fn parse_mapping_absorbing(mapping_values: &Map<String, Value>) -> Result<Absorbing, String> {
+  let mut absorbing = parse_absorbing(&mapping_values.get("absorbing"))?;
+  if let Some(keys) = mapping_values.get("absorbing_except_next") {
+    absorbing.except_next.extend(parse_except_next(keys)?);
+    if absorbing.modifiers.is_empty() && !absorbing.except_next.is_empty() {
+      return Err("`absorbing_except_next` without `absorbing`".to_owned());
+    }
+  }
+  Ok(absorbing)
+}
+
+fn parse_except_next(v: &Value) -> Result<Vec<KeyCode>, String> {
+  match v {
+    j::Array(elems) => elems.iter().map(parse_key_code_j).collect(),
+    other => Ok(vec![parse_key_code_j(other)?])
+  }
+}
+
 /// `absorbing` is one of:
 ///   "@shift"                                     -- a single modifier
 ///   ["@shift", "@symbol"]                        -- several modifiers
@@ -711,8 +732,7 @@ fn parse_absorbing(v: &Option<&Value>) -> Result<Absorbing, String> {
       let modifiers = parse_absorbing_modifiers(attrs.get("modifiers").unwrap())?;
       let except_next = match attrs.get("except_next") {
         None => vec![],
-        Some(j::Array(elems)) => elems.iter().map(parse_key_code_j).collect::<Result<Vec<_>, _>>()?,
-        Some(other) => vec![parse_key_code_j(other)?],
+        Some(keys) => parse_except_next(keys)?,
       };
       if modifiers.is_empty() && !except_next.is_empty() {
         return Err("`absorbing` has `except_next` but no `modifiers` to absorb".to_owned());
@@ -835,9 +855,9 @@ fn format_repeat_only_single_mapping(mapping: &RepeatOnlySingleMapping) -> Value
   let mut keys = Map::new();
   
   keys.insert("from".to_owned(), format_single_from(&mapping.from));
-  if let Some(repeat) = format_single_repeat(&mapping.repeat) {
-    keys.insert("repeat".to_owned(), repeat);
-  }
+  // Without `to`, `repeat` is required, so write it out even when it is Normal
+  let repeat = format_single_repeat(&mapping.repeat).unwrap_or_else(|| json!("Normal"));
+  keys.insert("repeat".to_owned(), repeat);
   
   j::Object(keys)
 }
