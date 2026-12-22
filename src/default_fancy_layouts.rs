@@ -112,6 +112,7 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["@movement", "O"], "to": "TAB" },
     { "from": ["@shift", "@movement", "O"], "to": ["@shift", "TAB"] },
     { "from": ["@movement", "Y"], "to": ["LEFTSHIFT", "TAB"] },
+    { "from": ["@movement", "F"], "to": ["LEFTSHIFT", "TAB"] },
     { "from": ["@movement", "P"], "to": "COMPOSE", "repeat": "Disabled" },
     { "from": ["@movement", "SPACE"], "to": "ENTER", "repeat": "Disabled", "requires_fresh": "@movement" },
     { "from": ["@shift", "@movement", "SPACE"], "to": ["@shift", "ENTER"], "repeat": "Disabled", "requires_fresh": "@movement" },
@@ -301,6 +302,8 @@ mod tests {
     let shift_enter = [P(LEFTSHIFT), P(ENTER), R(ENTER), R(LEFTSHIFT)];
     let ctrl_enter = [P(LEFTCTRL), P(ENTER), R(ENTER), R(LEFTCTRL)];
     assert_super_dvorak(&[P(TAB), P(Y), R(Y), R(TAB)], &shift_tab);
+    assert_super_dvorak(&[P(TAB), P(F), R(F), R(TAB)], &shift_tab);
+    assert_super_dvorak(&[P(F), R(F)], &[P(U), R(U)]);
     // Going back and then forward again does not leave Shift stuck
     assert_super_dvorak(&[P(TAB), P(Y), R(Y), P(Y), R(Y), P(O), R(O), R(TAB)],
       &[&shift_tab[..], &shift_tab[..], &[P(TAB), R(TAB)]].concat());
