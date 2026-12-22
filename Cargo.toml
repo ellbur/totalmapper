@@ -12,6 +12,8 @@ section = "utils"
 priority = "optional"
 assets = [
   ["target/release/totalmapper", "usr/bin/", "755"],
+  ["completions/totalmapper.bash", "usr/share/bash-completion/completions/totalmapper", "644"],
+  ["completions/_totalmapper", "usr/share/zsh/vendor-completions/_totalmapper", "644"],
 ]
 
 [dependencies]
@@ -23,6 +25,7 @@ uinput-sys = "0.1.7"
 num-traits = "0.2.19"
 num-derive = "0.4.2"
 clap = "4.6.1"
+clap_complete = "4.6.1"
 lazy_static = "1.5.0"
 ioctls = "0.6.2"
 mio = { version = "1.2.1", features = ["os-ext"] }
