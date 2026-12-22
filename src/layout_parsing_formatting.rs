@@ -855,9 +855,9 @@ fn format_repeat_only_single_mapping(mapping: &RepeatOnlySingleMapping) -> Value
   let mut keys = Map::new();
   
   keys.insert("from".to_owned(), format_single_from(&mapping.from));
-  if let Some(repeat) = format_single_repeat(&mapping.repeat) {
-    keys.insert("repeat".to_owned(), repeat);
-  }
+  // Without `to`, `repeat` is required, so write it out even when it is Normal
+  let repeat = format_single_repeat(&mapping.repeat).unwrap_or_else(|| json!("Normal"));
+  keys.insert("repeat".to_owned(), repeat);
   
   j::Object(keys)
 }
