@@ -129,6 +129,8 @@ pub fn do_remapping_loop_auto_all_devices(layout: &Layout, excludes: &[&str], ve
                     let layout = layout.clone();
                     spawn(move || {
                       let res = do_remapping_loop_one_device(&mut driver, layout, verbose);
+                      // Let go of the device before anyone tries to open it again.
+                      drop(driver);
                       *done.lock().unwrap() = true;
                       res
                     })

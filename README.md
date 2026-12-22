@@ -118,6 +118,18 @@ Then, use the `--exclude` option to exclude it:
 sudo totalmapper add-systemd-service --default-layout caps-for-movement --exclude 'AT Translated Set 2 keyboard'
 ```
 
+### If the udev rule misses keyboards
+
+On some computers the `udev` rule does not reliably start `totalmapper` for every keyboard. If that happens, use `--auto-all-keyboards`:
+
+```sh
+sudo totalmapper add-systemd-service --default-layout caps-for-movement --auto-all-keyboards --and-start
+```
+
+Instead of a `udev` rule that starts one service per keyboard, this installs a single service, `totalmapper-auto.service`, that starts at boot and watches `/dev/input` for keyboards itself. `--exclude` works the same way.
+
+Running `add-systemd-service` again with or without `--auto-all-keyboards` switches between the two: the old service is stopped and its files are removed. Without `--and-start`, your keyboards may stay unmapped after switching until you reboot or plug them in again.
+
 ## Without systemd
 
 If your system does not use `systemd` (such as Chrome OS), you can have `totalmapper` monitor for new keyboards itself:
