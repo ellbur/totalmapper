@@ -111,10 +111,13 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["@movement", "COMMA"], "to": ["LEFTCTRL", "RIGHT"] },
     { "from": ["@movement", "O"], "to": "TAB" },
     { "from": ["@shift", "@movement", "O"], "to": ["@shift", "TAB"] },
+    { "from": ["@movement", "Y"], "to": ["LEFTSHIFT", "TAB"] },
     { "from": ["@movement", "P"], "to": "COMPOSE", "repeat": "Disabled" },
     { "from": ["@movement", "SPACE"], "to": "ENTER", "repeat": "Disabled", "requires_fresh": "@movement" },
     { "from": ["@shift", "@movement", "SPACE"], "to": ["@shift", "ENTER"], "repeat": "Disabled", "requires_fresh": "@movement" },
     { "from": ["@ctrl", "@movement", "SPACE"], "to": ["@ctrl", "ENTER"], "repeat": "Disabled", "requires_fresh": "@movement" },
+    { "from": ["@movement", "APOSTROPHE"], "to": ["LEFTCTRL", "ENTER"], "repeat": "Disabled", "requires_fresh": "@movement" },
+    { "from": ["@movement", "SLASH"], "to": ["LEFTSHIFT", "ENTER"], "repeat": "Disabled", "requires_fresh": "@movement" },
     { "from": ["@symbol", "@movement", "J"], "to": "BACKSPACE" },
     { "from": ["@symbol", "@movement", "L"], "to": "DELETE" },
     { "from": ["@symbol", "@movement", "N"], "to": ["LEFTCTRL", "BACKSPACE"] },
@@ -288,6 +291,40 @@ mod tests {
       &[P(RIGHTCTRL), P(ENTER), R(ENTER), R(RIGHTCTRL)]);
     // Plain space is unaffected
     assert_super_dvorak(&[P(SPACE), R(SPACE)], &[P(SPACE), R(SPACE)]);
+  }
+
+  #[test]
+  fn super_dvorak_modified_tab_and_enter() {
+    use crate::events::Event::{Pressed as P, Released as R};
+    use crate::key_codes::KeyCode::*;
+    let shift_tab = [P(LEFTSHIFT), P(TAB), R(TAB), R(LEFTSHIFT)];
+    let shift_enter = [P(LEFTSHIFT), P(ENTER), R(ENTER), R(LEFTSHIFT)];
+    let ctrl_enter = [P(LEFTCTRL), P(ENTER), R(ENTER), R(LEFTCTRL)];
+    assert_super_dvorak(&[P(TAB), P(Y), R(Y), R(TAB)], &shift_tab);
+    // Going back and then forward again does not leave Shift stuck
+    assert_super_dvorak(&[P(TAB), P(Y), R(Y), P(Y), R(Y), P(O), R(O), R(TAB)],
+      &[&shift_tab[..], &shift_tab[..], &[P(TAB), R(TAB)]].concat());
+    // A held Shift is harmless
+    assert_super_dvorak(&[P(LEFTSHIFT), P(TAB), P(Y), R(Y), R(TAB), R(LEFTSHIFT)], &shift_tab);
+    // Ctrl can be added, for the previous tab in a browser
+    assert_super_dvorak(&[P(LEFTCTRL), P(TAB), P(Y), R(Y), R(TAB), R(LEFTCTRL)],
+      &[&[P(LEFTCTRL)], &shift_tab[..], &[R(LEFTCTRL)]].concat());
+    // Ctrl+Enter and Shift+Enter do not repeat: Enter is released immediately
+    assert_super_dvorak(&[P(TAB), P(APOSTROPHE)], &ctrl_enter[..3]);
+    assert_super_dvorak(&[P(TAB), P(SLASH)], &shift_enter[..3]);
+    // Pressing the same key again keeps Tab fresh
+    assert_super_dvorak(&[P(TAB), P(APOSTROPHE), R(APOSTROPHE), P(APOSTROPHE), R(APOSTROPHE), R(TAB)],
+      &[&ctrl_enter[..], &ctrl_enter[..]].concat());
+    assert_super_dvorak(&[P(TAB), P(SLASH), R(SLASH), P(SLASH), R(SLASH), R(TAB)],
+      &[&shift_enter[..], &shift_enter[..]].concat());
+    // Like Enter, they need a fresh Tab: after navigating, the keys type their letters
+    assert_super_dvorak(&[P(TAB), P(J), R(J), P(APOSTROPHE), R(APOSTROPHE), P(SLASH), R(SLASH), R(TAB)],
+      &[P(LEFT), R(LEFT), P(MINUS), R(MINUS), P(Z), R(Z)]);
+    // The keys on their own, and Page Up and End next to them, are unchanged
+    assert_super_dvorak(&[P(Y), R(Y), P(APOSTROPHE), R(APOSTROPHE), P(SLASH), R(SLASH)],
+      &[P(F), R(F), P(MINUS), R(MINUS), P(Z), R(Z)]);
+    assert_super_dvorak(&[P(TAB), P(U), R(U), P(SEMICOLON), R(SEMICOLON), R(TAB)],
+      &[P(PAGEUP), R(PAGEUP), P(END), R(END)]);
   }
 
   #[test]
