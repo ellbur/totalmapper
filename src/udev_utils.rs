@@ -17,6 +17,10 @@ fn convert_io_error<T>(whats_happening: &str, res: Result<T, std::io::Error>) ->
 }
 
 const UDEV_RULE_PATH: &str = "/etc/udev/rules.d/80-totalmapper.rules";
+// Devices made through uinput, including totalmapper's own keyboards, live in
+// /devices/virtual/input/. This must match the check in keyboard_listing.rs,
+// which skips the same devices.
+const UDEV_RULE: &str = "KERNEL==\"event*\", ACTION==\"add\", DEVPATH!=\"/devices/virtual/input/*\", TAG+=\"systemd\", ENV{SYSTEMD_WANTS}=\"totalmapper@%N.service\"\n";
 const PER_KEYBOARD_SERVICE_PATH: &str = "/etc/systemd/system/totalmapper@.service";
 const PER_KEYBOARD_INSTANCES: &str = "totalmapper@*.service";
 const AUTO_SERVICE_PATH: &str = "/etc/systemd/system/totalmapper-auto.service";
@@ -302,9 +306,7 @@ fn write_udev_rule() -> Result<(), String> {
     Ok(out_file) => out_file
   };
   
-  match out_file.write(
-    "KERNEL==\"event*\", ACTION==\"add\", TAG+=\"systemd\", ENV{SYSTEMD_WANTS}=\"totalmapper@%N.service\"\n".as_bytes()
-  ) {
+  match out_file.write(UDEV_RULE.as_bytes()) {
     Err(err) => return Err(format!("{}", err)),
     Ok(_) => ()
   };
