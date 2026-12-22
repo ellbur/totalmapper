@@ -44,7 +44,7 @@ fn main() {
         \n\
         To see an example of how to define mappings, run:\n\
         \n\
-            totalmapper print_default_layout caps-for-movement\n\
+            totalmapper print-default-layout caps-for-movement\n\
         \n\
         More documentation is available at https://github.com/ellbur/totalmapper")
       .subcommand(Command::new("remap")
@@ -54,13 +54,13 @@ fn main() {
           .value_name("FILE")
           .action(ArgAction::Append)
           .help_heading("DEVICE SELECTION")
-          .help("A path under /dev/input representing a keyboard device. To find your keyboards, run `totalmapper list_keyboards`. Repeat this option multiple times to map multiple keyboards, e.g., `totalmapper remap --dev-file /dev/input/event0 --dev-file /dev/input/event1`. Use --all-keyboards to map all keyboards currently plugged in.")
+          .help("A path under /dev/input representing a keyboard device. To find your keyboards, run `totalmapper list-keyboards`. Repeat this option multiple times to map multiple keyboards, e.g., `totalmapper remap --dev-file /dev/input/event0 --dev-file /dev/input/event1`. Use --all-keyboards to map all keyboards currently plugged in.")
         )
         .arg(Arg::new("all_keyboards")
           .long("all-keyboards")
           .action(ArgAction::SetTrue)
           .help_heading("DEVICE SELECTION")
-          .help("Remap all keyboards currently plugged in. Note that this will not affect keyboards you plug in after invoking this command. To automatically remap new keyboards, see --auto-all-keyboards or the command `totalmapper add_udev_rule`.")
+          .help("Remap all keyboards currently plugged in. Note that this will not affect keyboards you plug in after invoking this command. To automatically remap new keyboards, see --auto-all-keyboards or the command `totalmapper add-systemd-service`.")
         )
         .arg(Arg::new("auto_all_keyboards")
           .long("auto-all-keyboards")
@@ -72,13 +72,13 @@ fn main() {
           .long("default-layout")
           .value_name("NAME")
           .help_heading("LAYOUT SELECTION")
-          .help("Use the builtin layout named NAME. To list the builtin layouts, use `totalmapper list_default_layouts`. To get the JSON for a default layout, use `totalmapper print_default_layout <name>`.")
+          .help("Use the builtin layout named NAME. To list the builtin layouts, use `totalmapper list-default-layouts`. To get the JSON for a default layout, use `totalmapper print-default-layout <name>`.")
         )
         .arg(Arg::new("layout_file")
           .long("layout-file")
           .value_name("FILE")
           .help_heading("LAYOUT SELECTION")
-          .help("Load a layout from json file FILE. To see an example of the form, print an example using `totalmapper print_default_layout caps-for-movement`.")
+          .help("Load a layout from json file FILE. To see an example of the form, print an example using `totalmapper print-default-layout caps-for-movement`.")
         )
         .arg(Arg::new("only_if_keyboard")
           .long("only-if-keyboard")
@@ -91,7 +91,7 @@ fn main() {
           .value_name("PATTERN")
           .action(ArgAction::Append)
           .help_heading("DEVICE SELECTION")
-          .help("Don't apply to keyboards with names matching glob-style pattern. To see the names of currently connected keyboards, run `totalmapper list_keyboards`; the part before the ':' is the name. Repeat this option to exclude multiple patterns. Useful when running from udev.")
+          .help("Don't apply to keyboards with names matching glob-style pattern. To see the names of currently connected keyboards, run `totalmapper list-keyboards`; the part before the ':' is the name. Repeat this option to exclude multiple patterns. Useful when running from udev.")
         )
         .arg(Arg::new("tablet_mode_switch_device")
           .long("tablet-mode-switch-device")
@@ -106,22 +106,25 @@ fn main() {
           .help("Print verbose info.")
         )
       )
-      .subcommand(Command::new("list_keyboards")
+      .subcommand(Command::new("list-keyboards")
+        .alias("list_keyboards")
         .about("List keyboard devices under /dev/input")
         .arg(Arg::new("verbose")
           .long("verbose")
           .action(ArgAction::SetTrue)
         )
       )
-      .subcommand(Command::new("list_default_layouts")
+      .subcommand(Command::new("list-default-layouts")
+        .alias("list_default_layouts")
         .about("List the names of the default layouts")
       )
-      .subcommand(Command::new("print_default_layout")
+      .subcommand(Command::new("print-default-layout")
+        .alias("print_default_layout")
         .about("Print the JSON for one of the builtin layouts")
         .arg(Arg::new("NAME")
           .required(true)
           .index(1)
-          .help("The name of the builtin layout to print. Use `totalmapper list_default_layouts` to see the list of builtin layouts.")
+          .help("The name of the builtin layout to print. Use `totalmapper list-default-layouts` to see the list of builtin layouts.")
         )
         .arg(Arg::new("plain")
           .long("plain")
@@ -134,10 +137,11 @@ fn main() {
         .arg(Arg::new("dev_file")
           .long("dev-file")
           .value_name("FILE")
-          .help("A path under /dev/input representing a keyboard device. To find your keyboards, run `totalmapper list_keyboards`.")
+          .help("A path under /dev/input representing a keyboard device. To find your keyboards, run `totalmapper list-keyboards`.")
         )
       )
-      .subcommand(Command::new("monitor_raw")
+      .subcommand(Command::new("monitor-raw")
+        .alias("monitor_raw")
         .about("Print all events from any input device (without consuming them).")
         .arg(Arg::new("dev_file")
           .long("dev-file")
@@ -145,7 +149,8 @@ fn main() {
           .help("A path under /dev/input")
         )
       )
-      .subcommand(Command::new("monitor_tablet_mode")
+      .subcommand(Command::new("monitor-tablet-mode")
+        .alias("monitor_tablet_mode")
         .about("Monitor a table mode switch device.")
         .arg(Arg::new("dev_file")
           .long("dev-file")
@@ -153,19 +158,20 @@ fn main() {
           .help("A path under /dev/input representing your tablet mode switch")
         )
       )
-      .subcommand(Command::new("add_systemd_service")
+      .subcommand(Command::new("add-systemd-service")
+        .alias("add_systemd_service")
         .about("Add (or update, if one exists) a rule in /etc/udev/rules.d/ and service in /etc/systemd/system/ to start totalmapper when a new keyboard is plugged in. Add --and-start option to also start it for keyboards already plugged in. Must be run as root.")
         .arg(Arg::new("default_layout")
           .long("default-layout")
           .value_name("NAME")
           .help_heading("LAYOUT SELECTION")
-          .help("Use the builtin layout named NAME. To list the builtin layouts, use `totalmapper list_default_layouts`. To get the JSON for a default layout, use `totalmapper print_default_layout <name>`.")
+          .help("Use the builtin layout named NAME. To list the builtin layouts, use `totalmapper list-default-layouts`. To get the JSON for a default layout, use `totalmapper print-default-layout <name>`.")
         )
         .arg(Arg::new("layout_file")
           .long("layout-file")
           .value_name("FILE")
           .help_heading("LAYOUT SELECTION")
-          .help("Load a layout from json file FILE. To see an example of the form, print an example using `totalmapper print_default_layout caps-for-movement`.")
+          .help("Load a layout from json file FILE. To see an example of the form, print an example using `totalmapper print-default-layout caps-for-movement`.")
         )
         .arg(Arg::new("and_start")
           .long("and-start")
@@ -178,7 +184,7 @@ fn main() {
           .value_name("PATTERN")
           .action(ArgAction::Append)
           .help_heading("DEVICE SELECTION")
-          .help("Don't apply to keyboards with names matching glob-style pattern. To see the names of currently connected keyboards, run `totalmapper list_keyboards`; the part before the ':' is the name. Repeat this option to exclude multiple patterns.")
+          .help("Don't apply to keyboards with names matching glob-style pattern. To see the names of currently connected keyboards, run `totalmapper list-keyboards`; the part before the ':' is the name. Repeat this option to exclude multiple patterns.")
         )
       );
 
@@ -256,15 +262,15 @@ fn main() {
       }
     }
   }
-  else if let Some(m) = m.subcommand_matches("list_keyboards") {
+  else if let Some(m) = m.subcommand_matches("list-keyboards") {
     keyboard_listing::list_keyboards_to_stdout(m.get_flag("verbose")).unwrap();
   }
-  else if let Some(_) = m.subcommand_matches("list_default_layouts") {
+  else if let Some(_) = m.subcommand_matches("list-default-layouts") {
     for name in (*default_fancy_layouts::DEFAULT_LAYOUTS).keys() {
       println!("{}", name);
     }
   }
-  else if let Some(m) = m.subcommand_matches("print_default_layout") {
+  else if let Some(m) = m.subcommand_matches("print-default-layout") {
     let name = m.get_one::<String>("NAME").unwrap();
     match (*default_fancy_layouts::DEFAULT_LAYOUTS).get(name) {
       None => {
@@ -294,7 +300,7 @@ fn main() {
       }
     }
   }
-  else if let Some(m) = m.subcommand_matches("monitor_raw") {
+  else if let Some(m) = m.subcommand_matches("monitor-raw") {
     match m.get_one::<String>("dev_file") {
       None => {
         println!("Must specify --dev-file");
@@ -304,7 +310,7 @@ fn main() {
       }
     }
   }
-  else if let Some(m) = m.subcommand_matches("monitor_tablet_mode") {
+  else if let Some(m) = m.subcommand_matches("monitor-tablet-mode") {
     match m.get_one::<String>("dev_file") {
       None => {
         println!("Must specify --dev-file");
@@ -314,7 +320,7 @@ fn main() {
       }
     }
   }
-  else if let Some(m) = m.subcommand_matches("add_systemd_service") {
+  else if let Some(m) = m.subcommand_matches("add-systemd-service") {
     let default_layout = m.get_one::<String>("default_layout").map(|s| s.as_str());
     let layout_file = m.get_one::<String>("layout_file").map(|s| s.as_str());
     match load_layout(&default_layout, &layout_file) {

@@ -48,7 +48,7 @@ $ groups
 sys network power lp input
 ```
 
-The `add_systemd_service` command, discussed below, will automatically create a user with the correct permissions.
+The `add-systemd-service` command, discussed below, will automatically create a user with the correct permissions.
 
 ## Remapping your keyboard
 
@@ -61,13 +61,13 @@ totalmapper remap --default-layout caps-for-movement --all-keyboards
 See the list of builtin layouts with:
 
 ```sh
-totalmapper list_default_layouts
+totalmapper list-default-layouts
 ```
 
 See the JSON source for a builtin layout with:
 
 ```sh
-totalmapper print_default_layout caps-for-movement
+totalmapper print-default-layout caps-for-movement
 ```
 
 Define your own layout (see below) and remap your keyboard with:
@@ -83,22 +83,22 @@ totalmapper remap --layout-file my-layout.json --all-keyboards
 If your system uses `systemd`, you can add a `udev` rule that will automatically run `totalmapper` whenever a new keyboard is plugged in:
 
 ```sh
-sudo totalmapper add_systemd_service --default-layout caps-for-movement
+sudo totalmapper add-systemd-service --default-layout caps-for-movement
 ```
 
 This will install a service definition in `/etc/systemd/system/totalmapper@.service` that will run `totalmapper` under a new user (`totalmapper`) in the `input` group.
 
-If you have a keyboard that you do not want to be remapped, you can exclude it with the `--exclude` option, which takes a glob-like pattern. First, use `totalmapper list_keyboards` to find the name of the keyboard you want to exclude:
+If you have a keyboard that you do not want to be remapped, you can exclude it with the `--exclude` option, which takes a glob-like pattern. First, use `totalmapper list-keyboards` to find the name of the keyboard you want to exclude:
 
 ```sh
-$ totalmapper list_keyboards
+$ totalmapper list-keyboards
 AT Translated Set 2 keyboard: /dev/input/event4
 ```
 
 Then, use the `--exclude` option to exclude it:
 
 ```sh
-sudo totalmapper add_systemd_service --default-layout caps-for-movement --exclude 'AT Translated Set 2 keyboard'
+sudo totalmapper add-systemd-service --default-layout caps-for-movement --exclude 'AT Translated Set 2 keyboard'
 ```
 
 ## Without systemd
@@ -113,7 +113,7 @@ totalmapper remap --default-layout caps-for-movement --auto-all-keyboards
 
 ## Examples
 
-Examples can be found using `totalmapper list_default_layouts` and `totalmapper print_default_layout <name>`.
+Examples can be found using `totalmapper list-default-layouts` and `totalmapper print-default-layout <name>`.
 
 ## Basic Structure
 
