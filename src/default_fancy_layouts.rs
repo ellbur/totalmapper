@@ -109,6 +109,8 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["@movement", "M"], "to": "PAGEDOWN" },
     { "from": ["@movement", "N"], "to": ["LEFTCTRL", "LEFT"] },
     { "from": ["@movement", "COMMA"], "to": ["LEFTCTRL", "RIGHT"] },
+    { "from": ["@movement", "E"], "to": ["LEFTCTRL", "PAGEUP"] },
+    { "from": ["@movement", "R"], "to": ["LEFTCTRL", "PAGEDOWN"] },
     { "from": ["@movement", "O"], "to": "TAB" },
     { "from": ["@shift", "@movement", "O"], "to": ["@shift", "TAB"] },
     { "from": ["@movement", "Y"], "to": ["LEFTSHIFT", "TAB"] },
@@ -328,6 +330,24 @@ mod tests {
       &[P(F), R(F), P(MINUS), R(MINUS), P(Z), R(Z)]);
     assert_super_dvorak(&[P(TAB), P(U), R(U), P(SEMICOLON), R(SEMICOLON), R(TAB)],
       &[P(PAGEUP), R(PAGEUP), P(END), R(END)]);
+  }
+
+  #[test]
+  fn super_dvorak_switch_tabs() {
+    use crate::events::Event::{Pressed, Released};
+    use crate::key_codes::KeyCode::*;
+    let previous = [Pressed(LEFTCTRL), Pressed(PAGEUP), Released(PAGEUP), Released(LEFTCTRL)];
+    let next = [Pressed(LEFTCTRL), Pressed(PAGEDOWN), Released(PAGEDOWN), Released(LEFTCTRL)];
+    assert_super_dvorak(&[Pressed(TAB), Pressed(E), Released(E), Pressed(R), Released(R), Pressed(R), Released(R), Released(TAB)],
+      &[&previous[..], &next[..], &next[..]].concat());
+    // Ctrl is not left held for the next movement key
+    assert_super_dvorak(&[Pressed(TAB), Pressed(E), Released(E), Pressed(U), Released(U), Released(TAB)],
+      &[&previous[..], &[Pressed(PAGEUP), Released(PAGEUP)]].concat());
+    // With Shift, for moving the tab
+    assert_super_dvorak(&[Pressed(LEFTSHIFT), Pressed(TAB), Pressed(E), Released(E), Pressed(R), Released(R), Released(TAB), Released(LEFTSHIFT)],
+      &[&[Pressed(LEFTSHIFT)], &previous[..], &next[..], &[Released(LEFTSHIFT)]].concat());
+    // The keys on their own are unchanged
+    assert_super_dvorak(&[Pressed(E), Released(E), Pressed(R), Released(R)], &[Pressed(DOT), Released(DOT), Pressed(P), Released(P)]);
   }
 
   #[test]
