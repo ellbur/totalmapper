@@ -20,6 +20,8 @@ fn convert_json_error<T>(whats_happening: &str, res: Result<T, serde_json::Error
 pub struct LoadedLayout {
   /// The JSON text the layout was loaded from, exactly as written
   pub source: String,
+  /// The layout before conversion, with aliases and rows as written
+  pub fancy_layout: crate::fancy_keys::Layout,
   pub layout: Layout
 }
 
@@ -37,10 +39,9 @@ pub fn load_default_layout(name: &str) -> Result<LoadedLayout, String> {
 
 fn load_layout_from_text(source: String, name: &str) -> Result<LoadedLayout, String> {
   let json = convert_json_error(format!("parsing {}", name).as_str(), serde_json::from_str(&source))?;
-  let layout = crate::fancy_layout_interpreting::convert(
-    &crate::layout_parsing_formatting::parse_layout_from_json(&json)?
-  )?;
-  Ok(LoadedLayout { source, layout })
+  let fancy_layout = crate::layout_parsing_formatting::parse_layout_from_json(&json)?;
+  let layout = crate::fancy_layout_interpreting::convert(&fancy_layout)?;
+  Ok(LoadedLayout { source, fancy_layout, layout })
 }
 
 #[cfg(test)]

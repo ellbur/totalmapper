@@ -87,6 +87,26 @@ See the JSON source for a builtin layout with:
 totalmapper print-default-layout caps-for-movement
 ```
 
+Draw a layout in the terminal, with one keyboard for each combination of modifiers:
+
+```sh
+totalmapper draw-layout --default-layout caps-for-movement
+```
+
+```
+CAPSLOCK
++-------+----+----+----+----+----+----+----+----+----+----+----+----+------+
+|       |    |    |    |    |    |    |PgUp| Up |    |    |    |    |      |
++-------++---++---++---++===++---++---++===++---++---++---++---++---+------+
+|########|    |    |    |    |    |Home|Left|Down|Rght|End |    |          |
++--------+-+--+-+--+-+--+=+==+-+--+-+--+=+==+-+--+-+--+-+--+-+--+----------+
+|          |    |    |    |    |    |Ctrl|    |Ctrl|    |    |             |
+|          |    |    |    |    |    |Left|PgDn|Rght|    |    |             |
++----------+----+----+----+----+----+----+----+----+----+----+-------------+
+```
+
+Keys are placed as on a QWERTY keyboard and labelled with what they type on a US layout. `####` marks the held modifiers, and `====` borders the two keys with a bump (F and J on QWERTY). A blank key has no mapping for exactly that combination of modifiers. Several modifiers on one key are abbreviated to `C` (Ctrl), `S` (Shift), `A` (Alt), `M` (Meta) and `R` (right Alt). Use `--layout-file my-layout.json` to draw your own layout, and `--layer`, such as `--layer shift+symbol`, to draw a single layer.
+
 Define your own layout (see below) and remap your keyboard with:
 
 ```sh

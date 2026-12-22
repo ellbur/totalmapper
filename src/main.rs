@@ -13,6 +13,7 @@ mod default_fancy_layouts;
 mod remapping_loop;
 mod keyboard_listing;
 mod udev_utils;
+mod layout_drawing;
 mod layout_loading;
 mod monitor;
 mod monitor_raw;
@@ -137,6 +138,27 @@ fn main() {
           .long("plain")
           .action(ArgAction::SetTrue)
           .help("Convert the layout to the plain format before printing. The plain format expands aliases and row mappings into individual key mappings.")
+        )
+      )
+      .subcommand(Command::new("draw-layout")
+        .about("Draw a layout as ASCII art, with one keyboard for each combination of modifiers")
+        .arg(Arg::new("default_layout")
+          .long("default-layout")
+          .value_name("NAME")
+          .help_heading("LAYOUT SELECTION")
+          .help("Draw the builtin layout named NAME.")
+        )
+        .arg(Arg::new("layout_file")
+          .long("layout-file")
+          .value_name("FILE")
+          .help_heading("LAYOUT SELECTION")
+          .value_hint(ValueHint::FilePath)
+          .help("Draw the layout in json file FILE.")
+        )
+        .arg(Arg::new("layer")
+          .long("layer")
+          .value_name("MODIFIERS")
+          .help("Draw only the layer for these modifiers, e.g. `capslock` or `shift+symbol`. Use `base` for the layer without modifiers.")
         )
       )
       .subcommand(Command::new("monitor")
@@ -320,6 +342,25 @@ fn main() {
         } else {
           println!("{}", layout)
         }
+      }
+    }
+  }
+  else if let Some(m) = m.subcommand_matches("draw-layout") {
+    let default_layout = m.get_one::<String>("default_layout").map(|s| s.as_str());
+    let layout_file = m.get_one::<String>("layout_file").map(|s| s.as_str());
+    let layer = m.get_one::<String>("layer").map(|s| s.as_str());
+    let drawing = load_layout(&default_layout, &layout_file).and_then(|LoadedLayout { fancy_layout, layout, .. }| {
+      layout_drawing::draw_layout(&fancy_layout, &layout, layer).map_err(|err| format!("Error: {}", err))
+    });
+    match drawing {
+      Err(msg) => {
+        println!("{}", msg);
+        std::process::exit(1);
+      },
+      Ok(drawing) => {
+        // Not `print!`, which panics if the output is piped to e.g. `head`
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(drawing.as_bytes());
       }
     }
   }
