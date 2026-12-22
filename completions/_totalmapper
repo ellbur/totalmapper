@@ -1,0 +1,4 @@
+#compdef totalmapper
+# Zsh completion for totalmapper. The script comes from the program itself,
+# so that it always matches the installed version.
+eval "$(totalmapper print-completions zsh 2>/dev/null)"

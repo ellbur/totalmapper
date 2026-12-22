@@ -25,8 +25,9 @@ mod char_production_map;
 mod physical_keyboard_layouts;
 mod complete_tests;
 mod mapper_bench;
+mod completions;
 
-use clap::{Arg, ArgAction, Command};
+use clap::{value_parser, Arg, ArgAction, Command, ValueHint};
 use keys::Layout;
 
 fn main() {
@@ -52,6 +53,7 @@ fn main() {
         .arg(Arg::new("dev_file")
           .long("dev-file")
           .value_name("FILE")
+          .value_hint(ValueHint::FilePath)
           .action(ArgAction::Append)
           .help_heading("DEVICE SELECTION")
           .help("A path under /dev/input representing a keyboard device. To find your keyboards, run `totalmapper list-keyboards`. Repeat this option multiple times to map multiple keyboards, e.g., `totalmapper remap --dev-file /dev/input/event0 --dev-file /dev/input/event1`. Use --all-keyboards to map all keyboards currently plugged in.")
@@ -77,6 +79,7 @@ fn main() {
         .arg(Arg::new("layout_file")
           .long("layout-file")
           .value_name("FILE")
+          .value_hint(ValueHint::FilePath)
           .help_heading("LAYOUT SELECTION")
           .help("Load a layout from json file FILE. To see an example of the form, print an example using `totalmapper print-default-layout caps-for-movement`.")
         )
@@ -96,6 +99,7 @@ fn main() {
         .arg(Arg::new("tablet_mode_switch_device")
           .long("tablet-mode-switch-device")
           .value_name("FILE")
+          .value_hint(ValueHint::FilePath)
           .help_heading("TABLET MODE")
           .help("Do not emit key events when the selected device indicates the computer is in tablet mode.")
         )
@@ -137,6 +141,7 @@ fn main() {
         .arg(Arg::new("dev_file")
           .long("dev-file")
           .value_name("FILE")
+          .value_hint(ValueHint::FilePath)
           .help("A path under /dev/input representing a keyboard device. To find your keyboards, run `totalmapper list-keyboards`.")
         )
       )
@@ -146,6 +151,7 @@ fn main() {
         .arg(Arg::new("dev_file")
           .long("dev-file")
           .value_name("FILE")
+          .value_hint(ValueHint::FilePath)
           .help("A path under /dev/input")
         )
       )
@@ -155,6 +161,7 @@ fn main() {
         .arg(Arg::new("dev_file")
           .long("dev-file")
           .value_name("FILE")
+          .value_hint(ValueHint::FilePath)
           .help("A path under /dev/input representing your tablet mode switch")
         )
       )
@@ -170,6 +177,7 @@ fn main() {
         .arg(Arg::new("layout_file")
           .long("layout-file")
           .value_name("FILE")
+          .value_hint(ValueHint::FilePath)
           .help_heading("LAYOUT SELECTION")
           .help("Load a layout from json file FILE. To see an example of the form, print an example using `totalmapper print-default-layout caps-for-movement`.")
         )
@@ -185,6 +193,22 @@ fn main() {
           .action(ArgAction::Append)
           .help_heading("DEVICE SELECTION")
           .help("Don't apply to keyboards with names matching glob-style pattern. To see the names of currently connected keyboards, run `totalmapper list-keyboards`; the part before the ':' is the name. Repeat this option to exclude multiple patterns.")
+        )
+      )
+      .subcommand(Command::new("install-completions")
+        .about("Install tab completion for Bash and Zsh. When run as root, installs for all users under /usr/local/share; otherwise installs for the current user. Not needed if you installed totalmapper from a .deb package.")
+        .arg(Arg::new("shell")
+          .value_name("SHELL")
+          .value_parser(value_parser!(completions::CompletionShell))
+          .help("Install for only this shell. By default, installs for each supported shell found on the system.")
+        )
+      )
+      .subcommand(Command::new("print-completions")
+        .about("Print the tab completion script for a shell")
+        .arg(Arg::new("shell")
+          .value_name("SHELL")
+          .required(true)
+          .value_parser(value_parser!(completions::CompletionShell))
         )
       );
 
@@ -352,6 +376,20 @@ fn main() {
         }
       }
     }
+  }
+  else if let Some(m) = m.subcommand_matches("install-completions") {
+    let shell = m.get_one::<completions::CompletionShell>("shell").copied();
+    match completions::install_completions(shell) {
+      Err(msg) => {
+        println!("{}", msg);
+        std::process::exit(1);
+      },
+      Ok(_) => ()
+    }
+  }
+  else if let Some(m) = m.subcommand_matches("print-completions") {
+    let shell = *m.get_one::<completions::CompletionShell>("shell").unwrap();
+    completions::print_completions(app, shell);
   }
   else {
     app.print_long_help().unwrap();

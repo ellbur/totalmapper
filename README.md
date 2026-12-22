@@ -34,6 +34,23 @@ With [`cargo`](https://doc.rust-lang.org/cargo/):
     cargo build --release
     sudo cp ./target/release/totalmapper /usr/bin
 
+## Tab completion
+
+Tab completion for Bash and Zsh covers the subcommands, their options, and the names of the builtin layouts. The `.deb` packages include it. If you installed `totalmapper` another way, run:
+
+```sh
+sudo totalmapper install-completions
+```
+
+This installs completion for all users, under `/usr/local/share`. Without `sudo`, it installs only for you, under `~/.local/share`, and prints the lines to add to `~/.zshrc` if you use Zsh. In Bash, this needs the `bash-completion` package.
+
+To avoid installing any files, add one of these lines to your shell's startup file instead:
+
+```sh
+eval "$(totalmapper print-completions bash)"  # in ~/.bashrc
+eval "$(totalmapper print-completions zsh)"   # in ~/.zshrc, after compinit
+```
+
 # Running
 
 ## Check Permissions
