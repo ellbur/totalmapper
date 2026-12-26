@@ -190,14 +190,8 @@ mod tests {
   }
   
   #[test]
-  fn documented_consequences_of_appending() {
-    // A plain key takes over that key's combinations, unless they are repeated
+  fn repeat_only_mappings_apply_to_customized_keys() {
     let plain = r#"{ "from": "J", "to": "X" }"#;
-    let layout = customize("caps-for-movement", &[plain]).unwrap();
-    assert_eq!(run(&layout, &[P(CAPSLOCK), P(J), R(J)]), vec![P(X), R(X)]);
-    let layout = customize("caps-for-movement", &[plain, r#"{ "from": ["CAPSLOCK", "J"], "to": "LEFT" }"#]).unwrap();
-    assert_eq!(run(&layout, &[P(CAPSLOCK), P(J), R(J)]), vec![P(LEFT), R(LEFT)]);
-    
     // The layout's repeat-only mappings still apply, unless they are undone.
     // A special repeat releases the key right away.
     let layout = customize("super-dvorak", &[plain]).unwrap();

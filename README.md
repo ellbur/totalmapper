@@ -132,7 +132,7 @@ Both options take a single mapping, a list of mappings (`[{...}, {...}]`), or a 
 Customizations behave exactly as if you had added them to the end of the layout, in the order given:
 
 * You can use the aliases that the layout defines, such as `@symbol`.
-* When several mappings match the keys you are holding, the last one wins. So a mapping for a key by itself, such as `"from": "J"`, also replaces that key's combinations in the original layout, such as `["CAPSLOCK", "J"]`. To keep those, add them again after it.
+* A customization with the same `from` keys as a mapping in the layout replaces it.
 * Mappings that only set `repeat`, which `super-dvorak` uses for some keys, still apply. To undo one, add for example `{"from": "J", "repeat": "Normal"}`.
 
 # Running automatically
