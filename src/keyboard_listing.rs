@@ -512,6 +512,28 @@ mod tests {
     assert!(res.contains(&64));
   }
   
+  // The udev rule in udev_utils.rs starts no service for a device whose key
+  // mask ends in a zero word, so such a device must never count as a keyboard,
+  // even with every other key present and a name in its favor.
+  #[test]
+  fn test_zero_last_key_word_is_never_a_keyboard() {
+    let device = |last_word: &str| format!(
+      "I: Bus=0003 Vendor=0001 Product=0001 Version=0001\n\
+       N: Name=\"Some Keyboard\"\n\
+       S: Sysfs=/devices/pci0000:00/input/input1\n\
+       B: EV=120013\n\
+       B: KEY={}{}\n", "ffffffffffffffff ".repeat(11), last_word);
+    
+    let is_keyboard = |text: &str| {
+      let listed = !extract_keyboards_from_proc_bus_input_devices(text, false).0.is_empty();
+      assert_eq!(extract_input_devices_from_proc_bus_input_devices(text)[0].is_keyboard, listed);
+      listed
+    };
+    
+    assert!(is_keyboard(&device("fffffffffffffffe")));
+    assert!(!is_keyboard(&device("0")));
+  }
+  
   #[test]
   fn test_is_security_key_name_check() {
     // Real security keys
