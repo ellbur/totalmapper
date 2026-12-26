@@ -28,6 +28,7 @@ mod complete_tests;
 #[cfg(test)]
 mod layout_round_trip_tests;
 mod mapper_bench;
+mod mapping_priority_tests;
 mod completions;
 
 use clap::{value_parser, Arg, ArgAction, Command, ValueHint};
