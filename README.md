@@ -221,6 +221,23 @@ A basic mapping maps some combination of keys to another combination of keys:
 
 The above mapping will be triggered when the user presses the left control key and then taps the 'C' key, and will make it as if the left alt were pressed while tapping '1'.
 
+### When several mappings match
+
+If more than one mapping matches the keys being held, the more specific one wins, wherever it is in the layout. A mapping is more specific than another if it has all of the other's `from` keys and at least one more:
+
+```json
+{
+  "mappings": [
+    { "from": ["TAB", "J"], "to": "LEFT" },
+    { "from": "J", "to": "H" }
+  ]
+}
+```
+
+Here <kbd>Tab</kbd> + <kbd>J</kbd> gives Left, and <kbd>J</kbd> with any other key held, or on its own, gives <kbd>H</kbd>.
+
+If neither mapping is more specific, the one later in the layout wins. That is the case when both have the same `from` keys, and when each has a key that the other doesn't, such as `["TAB", "J"]` and `["CAPSLOCK", "J"]` with both <kbd>Tab</kbd> and <kbd>Caps Lock</kbd> held.
+
 ## Shorthands
 
 As of version 1.4, `totalmapper` supports shorthands for common remapping situations.

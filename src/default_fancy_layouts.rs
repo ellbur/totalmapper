@@ -94,7 +94,7 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["@symbol", {"row": "Q"}], "to": {"letters": " {}% \\*][|~"}, "repeat": "Disabled" },
     { "from": ["@symbol", {"row": "A"}], "to": {"letters": "   = &)(/_$"}, "repeat": "Disabled" },
     { "from": ["@symbol", {"row": "Z"}], "to": {"letters": "     !+#"}, "repeat": "Disabled" },
-    { "from": ["@shift", "@symbol", {"row": "Q"}], "to": ["RIGHTALT", {"letters": ";,.pyfgcrl~@"}], "absorbing": "@shift", "repeat": "Disabled" },
+    { "from": ["@shift", "@symbol", {"row": "Q"}], "to": ["RIGHTALT", {"letters": " ,.pyfgcrl~@"}], "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@shift", "@symbol", {"row": "A"}], "to": ["RIGHTALT", {"letters": "aoeuidhtns-"}], "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@shift", "@symbol", {"row": "Z"}], "to": ["RIGHTALT", {"letters": "'qjkxbmwvz"}], "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@shift", "@symbol", "SPACE"], "to": ["RIGHTALT", "N"], "repeat": "Disabled" },
@@ -330,6 +330,16 @@ mod tests {
       &[P(F), R(F), P(MINUS), R(MINUS), P(Z), R(Z)]);
     assert_super_dvorak(&[P(TAB), P(U), R(U), P(SEMICOLON), R(SEMICOLON), R(TAB)],
       &[P(PAGEUP), R(PAGEUP), P(END), R(END)]);
+  }
+
+  #[test]
+  fn super_dvorak_escape_with_shift() {
+    use crate::events::Event::{Pressed as P, Released as R};
+    use crate::key_codes::KeyCode::*;
+    assert_super_dvorak(&[P(CAPSLOCK), P(Q), R(Q), R(CAPSLOCK)], &[P(ESC), R(ESC)]);
+    // Escape is there with Shift too, unlike the rest of the row
+    assert_super_dvorak(&[P(LEFTSHIFT), P(CAPSLOCK), P(Q), R(Q), R(CAPSLOCK), R(LEFTSHIFT)],
+      &[P(LEFTSHIFT), P(ESC), R(ESC), R(LEFTSHIFT)]);
   }
 
   #[test]
