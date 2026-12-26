@@ -30,8 +30,8 @@ mod layout_round_trip_tests;
 mod mapper_bench;
 mod completions;
 
-use clap::{value_parser, Arg, ArgAction, Command, ValueHint};
-use layout_loading::LoadedLayout;
+use clap::{value_parser, Arg, ArgAction, ArgMatches, Command, ValueHint};
+use layout_loading::{Customization, LoadedLayout};
 use udev_utils::ServiceMode;
 
 fn main() {
@@ -87,6 +87,7 @@ fn main() {
           .help_heading("LAYOUT SELECTION")
           .help("Load a layout from json file FILE. To see an example of the form, print an example using `totalmapper print-default-layout caps-for-movement`.")
         )
+        .args(customization_args())
         .arg(Arg::new("only_if_keyboard")
           .long("only-if-keyboard")
           .action(ArgAction::SetTrue)
@@ -155,6 +156,7 @@ fn main() {
           .value_hint(ValueHint::FilePath)
           .help("Draw the layout in json file FILE.")
         )
+        .args(customization_args())
         .arg(Arg::new("layer")
           .long("layer")
           .value_name("MODIFIERS")
@@ -206,6 +208,7 @@ fn main() {
           .help_heading("LAYOUT SELECTION")
           .help("Load a layout from json file FILE. To see an example of the form, print an example using `totalmapper print-default-layout caps-for-movement`.")
         )
+        .args(customization_args())
         .arg(Arg::new("and_start")
           .long("and-start")
           .action(ArgAction::SetTrue)
@@ -246,9 +249,7 @@ fn main() {
   let m = app.clone().get_matches();
 
   if let Some(m) = m.subcommand_matches("remap") {
-    let default_layout = m.get_one::<String>("default_layout").map(|s| s.as_str());
-    let layout_file = m.get_one::<String>("layout_file").map(|s| s.as_str());
-    let layout = load_layout(&default_layout, &layout_file);
+    let layout = load_layout(m);
     match layout {
       Err(msg) => {
         println!("{}", msg);
@@ -346,10 +347,8 @@ fn main() {
     }
   }
   else if let Some(m) = m.subcommand_matches("draw-layout") {
-    let default_layout = m.get_one::<String>("default_layout").map(|s| s.as_str());
-    let layout_file = m.get_one::<String>("layout_file").map(|s| s.as_str());
     let layer = m.get_one::<String>("layer").map(|s| s.as_str());
-    let drawing = load_layout(&default_layout, &layout_file).and_then(|LoadedLayout { fancy_layout, layout, .. }| {
+    let drawing = load_layout(m).and_then(|LoadedLayout { fancy_layout, layout, .. }| {
       layout_drawing::draw_layout(&fancy_layout, &layout, layer).map_err(|err| format!("Error: {}", err))
     });
     match drawing {
@@ -395,9 +394,7 @@ fn main() {
     }
   }
   else if let Some(m) = m.subcommand_matches("add-systemd-service") {
-    let default_layout = m.get_one::<String>("default_layout").map(|s| s.as_str());
-    let layout_file = m.get_one::<String>("layout_file").map(|s| s.as_str());
-    match load_layout(&default_layout, &layout_file) {
+    match load_layout(m) {
       Err(s) => {
         println!("{}", s);
         std::process::exit(1);
@@ -456,8 +453,45 @@ fn main() {
   }
 }
 
-fn load_layout(default_layout: &Option<&str>, layout_file: &Option<&str>) -> Result<LoadedLayout, String> {
-  match (default_layout, layout_file) {
+fn customization_args() -> [Arg; 2] {
+  [
+    Arg::new("customize")
+      .long("customize")
+      .value_name("JSON")
+      .action(ArgAction::Append)
+      .help_heading("LAYOUT SELECTION")
+      .help("Append mappings to the end of the selected layout, e.g. `--customize '{\"from\": \"CAPSLOCK\", \"to\": \"ESC\"}'`. JSON is a mapping, a list of mappings, or a whole layout. Later mappings win over earlier ones. Repeat this option, or combine it with --customize-file, to append more; they are applied in the order given."),
+    Arg::new("customize_file")
+      .long("customize-file")
+      .value_name("FILE")
+      .value_hint(ValueHint::FilePath)
+      .action(ArgAction::Append)
+      .help_heading("LAYOUT SELECTION")
+      .help("Like --customize, but read the mappings from json file FILE.")
+  ]
+}
+
+/// The customizations in the order they appear on the command line.
+fn find_customizations(m: &ArgMatches) -> Vec<Customization<'_>> {
+  let with_indices = |id: &str| -> Vec<(usize, &str)> {
+    match (m.indices_of(id), m.get_many::<String>(id)) {
+      (Some(indices), Some(values)) => indices.zip(values.map(|s| s.as_str())).collect(),
+      _ => vec![]
+    }
+  };
+  
+  let mut res: Vec<(usize, Customization)> =
+    with_indices("customize").into_iter().map(|(i, json)| (i, Customization::Inline(json)))
+      .chain(with_indices("customize_file").into_iter().map(|(i, path)| (i, Customization::File(path))))
+      .collect();
+  res.sort_by_key(|(i, _)| *i);
+  res.into_iter().map(|(_, c)| c).collect()
+}
+
+fn load_layout(m: &ArgMatches) -> Result<LoadedLayout, String> {
+  let default_layout = m.get_one::<String>("default_layout");
+  let layout_file = m.get_one::<String>("layout_file");
+  let layout = match (default_layout, layout_file) {
     (None, None) => {
       Err("Error: no layout specified. Use --default-layout or --layout-file.".to_string())
     },
@@ -466,5 +500,21 @@ fn load_layout(default_layout: &Option<&str>, layout_file: &Option<&str>) -> Res
     },
     (Some(name), None) => layout_loading::load_default_layout(name),
     (None, Some(path)) => layout_loading::load_layout_from_file(path)
+  }?;
+  layout_loading::customize_layout(layout, &find_customizations(m))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn customizations_keep_command_line_order() {
+    let m = Command::new("test").args(customization_args()).get_matches_from([
+      "test", "--customize", "a", "--customize-file", "b", "--customize", "c", "--customize-file=d"
+    ]);
+    assert_eq!(find_customizations(&m), vec![
+      Customization::Inline("a"), Customization::File("b"), Customization::Inline("c"), Customization::File("d")
+    ]);
   }
 }

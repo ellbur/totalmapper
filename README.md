@@ -113,6 +113,28 @@ Define your own layout (see below) and remap your keyboard with:
 totalmapper remap --layout-file my-layout.json --all-keyboards
 ```
 
+## Customizing a layout
+
+To change a few keys of a builtin layout without copying the whole thing, append your own mappings to it with `--customize`:
+
+```sh
+totalmapper remap --default-layout caps-for-movement --customize '{"from": ["CAPSLOCK", "Q"], "to": "ESC"}' --all-keyboards
+```
+
+Or put them in a file and use `--customize-file`:
+
+```sh
+totalmapper remap --default-layout caps-for-movement --customize-file my-changes.json --all-keyboards
+```
+
+Both options take a single mapping, a list of mappings (`[{...}, {...}]`), or a whole layout (`{"mappings": [...]}`), using the syntax described [below](#defining-layouts). You can repeat and combine them. They also work with `--layout-file`, and with the `draw-layout` and `add-systemd-service` commands. `add-systemd-service` saves a copy of the result, so run it again after changing your file.
+
+Customizations behave exactly as if you had added them to the end of the layout, in the order given:
+
+* You can use the aliases that the layout defines, such as `@symbol`.
+* When several mappings match the keys you are holding, the last one wins. So a mapping for a key by itself, such as `"from": "J"`, also replaces that key's combinations in the original layout, such as `["CAPSLOCK", "J"]`. To keep those, add them again after it.
+* Mappings that only set `repeat`, which `super-dvorak` uses for some keys, still apply. To undo one, add for example `{"from": "J", "repeat": "Normal"}`.
+
 # Running automatically
 
 ## systemd Service
