@@ -71,14 +71,21 @@ impl State {
   }
 }
 
+struct Candidate {
+  mapping: Rc<Mapping>,
+  // Indices, within the same group, of the more specific mappings: those
+  // whose `from` contains all of this one's keys and at least one more.
+  more_specific: Vec<usize>
+}
+
 // Mappings grouped by the final key of their `from`, indexed by key code,
 // so finding the candidates for a pressed key is a single array lookup.
 struct HashedLayout {
-  mappings: Vec<Vec<Rc<Mapping>>>
+  mappings: Vec<Vec<Candidate>>
 }
 
 impl HashedLayout {
-  fn get(&self, k: &KeyCode) -> Option<&Vec<Rc<Mapping>>> {
+  fn get(&self, k: &KeyCode) -> Option<&Vec<Candidate>> {
     match self.mappings.get(*k as usize) {
       Some(ms) if !ms.is_empty() => Some(ms),
       _ => None
@@ -86,8 +93,22 @@ impl HashedLayout {
   }
 }
 
+// Duplicate keys in a `from` are not allowed, so comparing lengths is enough
+// to tell a strict superset from an equal set.
+fn is_more_specific(a: &Mapping, b: &Mapping) -> bool {
+  a.from.len() > b.from.len() && b.from.iter().all(|k| a.from.contains(k))
+}
+
+// Of the mappings that match, picks one that no other matching mapping is
+// more specific than. If there are several, the last one in the layout wins.
+fn find_mapping<'a>(candidates: &'a [Candidate], matches: impl Fn(&Mapping) -> bool) -> Option<&'a Rc<Mapping>> {
+  candidates.iter().rev().find(|c| {
+    matches(&c.mapping) && !c.more_specific.iter().any(|i| matches(&candidates[*i].mapping))
+  }).map(|c| &c.mapping)
+}
+
 fn make_hashed_layout(layout: &Layout) -> HashedLayout {
-  let mut mappings: Vec<Vec<Rc<Mapping>>> = Vec::new();
+  let mut mappings: Vec<Vec<Candidate>> = Vec::new();
 
   for mapping in &layout.mappings {
     for i in 0 .. mapping.from.len() {
@@ -113,7 +134,15 @@ fn make_hashed_layout(layout: &Layout) -> HashedLayout {
     if mappings.len() <= last {
       mappings.resize_with(last + 1, Vec::new);
     }
-    mappings[last].push(Rc::new(mapping.clone()));
+    mappings[last].push(Candidate { mapping: Rc::new(mapping.clone()), more_specific: vec![] });
+  }
+  
+  for group in &mut mappings {
+    for i in 0 .. group.len() {
+      group[i].more_specific = (0 .. group.len())
+        .filter(|j| is_more_specific(&group[*j].mapping, &group[i].mapping))
+        .collect();
+    }
   }
   
   HashedLayout { mappings }
@@ -461,7 +490,7 @@ fn newly_press(mapper: &mut Mapper, k: KeyCode) -> StepResult {
     state.pressed_since.push((k, vec![]));
   }
   
-  if let Some(mappings) = layout.get(&k) {
+  if let Some(candidates) = layout.get(&k) {
     let absorbed_keys: Vec<KeyCode> = {
       if is_absorption_exempt(state, &k) {
         vec![]
@@ -471,12 +500,12 @@ fn newly_press(mapper: &mut Mapper, k: KeyCode) -> StepResult {
       }
     };
     
-    for mapping in mappings.iter().rev() {
-      if is_supported(&mapping.from, &state.input_pressed_keys, &absorbed_keys, &k) && is_fresh(&state.pressed_since, mapping) {
-        res.append(add_new_mapping(&mut state, &k, &mapping));
-        any_hit = true;
-        break;
-      }
+    let found = find_mapping(candidates, |m| {
+      is_supported(&m.from, &state.input_pressed_keys, &absorbed_keys, &k) && is_fresh(&state.pressed_since, m)
+    });
+    if let Some(mapping) = found {
+      res.append(add_new_mapping(&mut state, &k, mapping));
+      any_hit = true;
     }
   }
   
@@ -988,5 +1017,76 @@ mod tests {
     assert_eq!(run_layout(&fresh_layout(), &[Pressed(TAB), Pressed(J), Released(J), Released(TAB), Pressed(TAB), Pressed(SPACE), Released(SPACE), Released(TAB)]),
       vec![Pressed(LEFT), Released(LEFT), Pressed(ENTER), Released(ENTER)]);
   }
-}
 
+  fn m(from: &[KeyCode], to: KeyCode) -> Mapping {
+    Mapping { from: from.to_vec(), to: vec![to], ..Default::default() }
+  }
+
+  // What the last key of `input` produces when the others are already held.
+  fn result_of(mappings: &[Mapping], input: &[KeyCode]) -> Vec<Event> {
+    let mut mapper = Mapper::for_layout(&Layout { mappings: mappings.to_vec() });
+    input.iter().map(|k| mapper.step(Pressed(*k)).events).last().unwrap()
+  }
+
+  #[test]
+  fn more_specific_mapping_wins_in_any_order() {
+    let plain = m(&[J], A);
+    let one = m(&[TAB, J], B);
+    let two = m(&[CAPSLOCK, TAB, J], C);
+    for mappings in [
+      [&plain, &one, &two], [&plain, &two, &one], [&one, &plain, &two],
+      [&one, &two, &plain], [&two, &plain, &one], [&two, &one, &plain]
+    ] {
+      let mappings = mappings.map(|m| m.clone());
+      assert_eq!(result_of(&mappings, &[J]), vec![Pressed(A)]);
+      assert_eq!(result_of(&mappings, &[CAPSLOCK, J]).last(), Some(&Pressed(A)));
+      assert_eq!(result_of(&mappings, &[TAB, J]).last(), Some(&Pressed(B)));
+      assert_eq!(result_of(&mappings, &[TAB, CAPSLOCK, J]).last(), Some(&Pressed(C)));
+    }
+  }
+
+  #[test]
+  fn last_mapping_wins_when_neither_is_more_specific() {
+    // The same keys, with the modifiers in either order
+    let held = [TAB, CAPSLOCK, J];
+    assert_eq!(result_of(&[m(&[TAB, CAPSLOCK, J], A), m(&[CAPSLOCK, TAB, J], B)], &held).last(), Some(&Pressed(B)));
+    // Different keys
+    assert_eq!(result_of(&[m(&[TAB, J], A), m(&[CAPSLOCK, J], B)], &held).last(), Some(&Pressed(B)));
+    assert_eq!(result_of(&[m(&[CAPSLOCK, J], B), m(&[TAB, J], A)], &held).last(), Some(&Pressed(A)));
+    // Merely having more keys does not make a mapping more specific
+    let held = [TAB, CAPSLOCK, GRAVE, J];
+    assert_eq!(result_of(&[m(&[TAB, CAPSLOCK, J], A), m(&[GRAVE, J], B)], &held).last(), Some(&Pressed(B)));
+  }
+
+  #[test]
+  fn last_mapping_wins_among_the_most_specific() {
+    // The last mapping loses to the first, but the second still beats the first
+    let mappings = [m(&[TAB, CAPSLOCK, J], A), m(&[GRAVE, J], B), m(&[TAB, J], C)];
+    assert_eq!(result_of(&mappings, &[TAB, CAPSLOCK, GRAVE, J]).last(), Some(&Pressed(B)));
+  }
+
+  #[test]
+  fn more_specific_mapping_that_is_not_fresh_does_not_win() {
+    let layout = Layout {
+      mappings: vec![
+        Mapping { requires_fresh: vec![TAB], ..m(&[TAB, SPACE], ENTER) },
+        m(&[SPACE], MINUS),
+      ]
+    };
+    assert_eq!(run_layout(&layout, &[Pressed(TAB), Pressed(SPACE)]).last(), Some(&Pressed(ENTER)));
+    assert_eq!(run_layout(&layout, &[Pressed(TAB), Pressed(X), Released(X), Pressed(SPACE)]).last(), Some(&Pressed(MINUS)));
+  }
+
+  #[test]
+  fn absorbed_modifier_does_not_make_a_mapping_win() {
+    let layout = Layout {
+      mappings: vec![
+        Mapping { absorbing: vec![LEFTSHIFT], ..m(&[LEFTSHIFT, A], X) },
+        m(&[LEFTSHIFT, B], Y),
+        m(&[B], Z),
+      ]
+    };
+    assert_eq!(run_layout(&layout, &[Pressed(LEFTSHIFT), Pressed(B)]).last(), Some(&Pressed(Y)));
+    assert_eq!(run_layout(&layout, &[Pressed(LEFTSHIFT), Pressed(A), Released(A), Pressed(B)]).last(), Some(&Pressed(Z)));
+  }
+}
