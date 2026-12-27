@@ -187,7 +187,7 @@ When you run `add-systemd-service`, it tells you about virtual keyboards that wi
 
 The two `--include` options also work with `totalmapper remap`, together with `--all-keyboards` or `--auto-all-keyboards`. `totalmapper remap --dev-file` remaps whatever device you name, unless you add `--only-if-keyboard` or `--exclude`.
 
-### If the udev rule misses keyboards
+### If the default udev rule is unreliable
 
 On some computers the `udev` rule does not reliably start `totalmapper` for every keyboard. If that happens, use `--auto-all-keyboards`:
 
