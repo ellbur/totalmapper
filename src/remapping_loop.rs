@@ -214,7 +214,10 @@ fn filter_devices_verbose<'s>(devices: &Vec<&'s str>, skip_non_keyboard: bool, e
             let l = l.replace("//", "/");
 
             if let Some(dev) = canonical_set.get(&l.to_string()) {
-              if skip_non_keyboard && !dev.extracted_keyboard.is_keyboard {
+              if dev.extracted_keyboard.is_own_device {
+                if verbose { eprintln!("Skipping {} ({}) ({}) because it is totalmapper's own virtual output device", s, l, dev.extracted_keyboard.name); }
+              }
+              else if skip_non_keyboard && !dev.extracted_keyboard.is_keyboard {
                 if verbose { eprintln!("Skipping {} ({}) ({}) because it does not appear to be a keyboard", s, l, dev.extracted_keyboard.name); }
               }
               else {

@@ -189,6 +189,8 @@ fn wait_for_any_activity(fd: RawFd) -> Result<(), Error> {
   Ok(())
 }
 
+pub const OUTPUT_DEVICE_NAME: &str = "totalmapper";
+
 pub struct DevInputWriter {
   fd: RawFd
 }
@@ -220,7 +222,7 @@ impl DevInputWriter {
         sink: Vec::new()
       };
       
-      user_dev_data.add_string_in_buf("totalmapper", 80);
+      user_dev_data.add_string_in_buf(OUTPUT_DEVICE_NAME, 80);
       
       user_dev_data.add_u16(3);
       user_dev_data.add_u16(1);
