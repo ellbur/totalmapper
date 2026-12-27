@@ -160,6 +160,31 @@ Then, use the `--exclude` option to exclude it:
 sudo totalmapper add-systemd-service --default-layout caps-for-movement --exclude 'AT Translated Set 2 keyboard'
 ```
 
+### Virtual keyboards
+
+Some programs, such as remote desktops, VR streaming and transcription software, type through a virtual keyboard. `totalmapper` does not remap virtual keyboards unless you ask it to, because that would garble the text that, for example, transcription software types. `totalmapper list-keyboards` lists them in a separate section:
+
+```sh
+$ totalmapper list-keyboards
+AT Translated Set 2 keyboard: /dev/input/event4
+
+Virtual keyboards (created by software):
+  PICO Connect Virtual Keyboard: /dev/input/event31
+...
+```
+
+To remap virtual keyboards too, add one of these options to `add-systemd-service`:
+
+* `--include-virtual-by-pattern 'PICO Connect*'` includes the virtual keyboards with matching names. You can repeat it.
+* `--include-all-virtual` includes all virtual keyboards, except `totalmapper`'s own.
+* `--dev-file /dev/input/event31` includes that device whatever it is, even if `totalmapper` does not think it is a keyboard. The device must be connected when you run the command. Because the number in its path can change, the `udev` rule recognizes it by its name, IDs and keys, or by the link if you give a path in `/dev/input/by-id/` or `/dev/input/by-path/`.
+
+`--exclude` wins over the two `--include` options, but not over `--dev-file`.
+
+When you run `add-systemd-service`, it tells you about virtual keyboards that will not be remapped. That includes ones that are not connected now but appear in the kernel log of the last 30 days.
+
+The two `--include` options also work with `totalmapper remap`, together with `--all-keyboards` or `--auto-all-keyboards`. `totalmapper remap --dev-file` remaps whatever device you name, unless you add `--only-if-keyboard` or `--exclude`.
+
 ### If the udev rule misses keyboards
 
 On some computers the `udev` rule does not reliably start `totalmapper` for every keyboard. If that happens, use `--auto-all-keyboards`:
@@ -168,7 +193,7 @@ On some computers the `udev` rule does not reliably start `totalmapper` for ever
 sudo totalmapper add-systemd-service --default-layout caps-for-movement --auto-all-keyboards --and-start
 ```
 
-Instead of a `udev` rule that starts one service per keyboard, this installs a single service, `totalmapper-auto.service`, that starts at boot and watches `/dev/input` for keyboards itself. `--exclude` works the same way.
+Instead of a `udev` rule that starts one service per keyboard, this installs a single service, `totalmapper-auto.service`, that starts at boot and watches `/dev/input` for keyboards itself. `--exclude`, `--include-virtual-by-pattern` and `--include-all-virtual` work the same way, but `--dev-file` is not available.
 
 Running `add-systemd-service` again with or without `--auto-all-keyboards` switches between the two: the old service is stopped and its files are removed. Without `--and-start`, your keyboards may stay unmapped after switching until you reboot or plug them in again.
 
