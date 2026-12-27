@@ -199,7 +199,7 @@ fn main() {
       )
       .subcommand(Command::new("add-systemd-service")
         .alias("add_systemd_service")
-        .about("Add (or update, if one exists) a rule in /etc/udev/rules.d/ and service in /etc/systemd/system/ to start totalmapper when a new keyboard is plugged in. Add --and-start option to also start it for keyboards already plugged in. If the udev rule misses keyboards on your computer, use --auto-all-keyboards. Must be run as root.")
+        .about("Add (or update, if one exists) a rule in /etc/udev/rules.d/ and service in /etc/systemd/system/ to start totalmapper when a new keyboard is plugged in. Add --and-start option to also start it for keyboards already plugged in. If the default udev rule is unreliable on your computer, use --auto-all-keyboards. Must be run as root.")
         .arg(Arg::new("default_layout")
           .long("default-layout")
           .value_name("NAME")
