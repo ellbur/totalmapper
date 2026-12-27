@@ -212,6 +212,7 @@ The names of keys are taken from [the Linux header](https://github.com/torvalds/
 
 * The backtick/tilde key is called `“GRAVE”`.
 * The left and right “windows” keys are `“LEFTMETA”` and `“RIGHTMETA”`.
+* The menu key (usually between the right “windows” and Ctrl keys) is `“COMPOSE”`, not `“MENU”`, which is a different key.
 * The period is `“DOT”`.
 * The single quote is `“APOSTROPHE”`.
 
