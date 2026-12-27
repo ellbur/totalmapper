@@ -12,6 +12,8 @@ mod struct_ser;
 mod default_fancy_layouts;
 mod remapping_loop;
 mod keyboard_listing;
+mod keyboard_selection;
+mod virtual_keyboard_check;
 mod udev_utils;
 mod layout_drawing;
 mod layout_loading;
@@ -32,8 +34,9 @@ mod mapping_priority_tests;
 mod completions;
 
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command, ValueHint};
+use keyboard_selection::KeyboardSelection;
 use layout_loading::{Customization, LoadedLayout};
-use udev_utils::ServiceMode;
+use udev_utils::{DevFile, ServiceMode};
 
 fn main() {
   let mut app =
@@ -61,7 +64,7 @@ fn main() {
           .value_hint(ValueHint::FilePath)
           .action(ArgAction::Append)
           .help_heading("DEVICE SELECTION")
-          .help("A path under /dev/input representing a keyboard device. To find your keyboards, run `totalmapper list-keyboards`. Repeat this option multiple times to map multiple keyboards, e.g., `totalmapper remap --dev-file /dev/input/event0 --dev-file /dev/input/event1`. Use --all-keyboards to map all keyboards currently plugged in.")
+          .help("A path under /dev/input representing a keyboard device. To find your keyboards, run `totalmapper list-keyboards`. Repeat this option multiple times to map multiple keyboards, e.g., `totalmapper remap --dev-file /dev/input/event0 --dev-file /dev/input/event1`. Use --all-keyboards to map all keyboards currently plugged in. The device is remapped even if it is virtual or does not look like a keyboard, unless you add --only-if-keyboard or --exclude.")
         )
         .arg(Arg::new("all_keyboards")
           .long("all-keyboards")
@@ -93,7 +96,7 @@ fn main() {
           .long("only-if-keyboard")
           .action(ArgAction::SetTrue)
           .help_heading("PROCESS")
-          .help("If the device selected with --dev-file is not a keyboard, exit successfully. Useful when running from udev, since there is no easy way to test in a udev rule whether an input device is a keyboard.")
+          .help("If the device selected with --dev-file is not a keyboard, or is a virtual keyboard not included with --include-virtual-by-pattern or --include-all-virtual, exit successfully. Useful when running from udev, since there is no easy way to test in a udev rule whether an input device is a keyboard.")
         )
         .arg(Arg::new("exclude")
           .long("exclude")
@@ -102,6 +105,7 @@ fn main() {
           .help_heading("DEVICE SELECTION")
           .help("Don't apply to keyboards with names matching glob-style pattern. To see the names of currently connected keyboards, run `totalmapper list-keyboards`; the part before the ':' is the name. Repeat this option to exclude multiple patterns. Useful when running from udev.")
         )
+        .args(virtual_keyboard_args())
         .arg(Arg::new("tablet_mode_switch_device")
           .long("tablet-mode-switch-device")
           .value_name("FILE")
@@ -229,6 +233,15 @@ fn main() {
           .help_heading("DEVICE SELECTION")
           .help("Don't apply to keyboards with names matching glob-style pattern. To see the names of currently connected keyboards, run `totalmapper list-keyboards`; the part before the ':' is the name. Repeat this option to exclude multiple patterns.")
         )
+        .arg(Arg::new("dev_file")
+          .long("dev-file")
+          .value_name("FILE")
+          .value_hint(ValueHint::FilePath)
+          .action(ArgAction::Append)
+          .help_heading("DEVICE SELECTION")
+          .help("Also remap this device, even if it is virtual, does not look like a keyboard, or matches --exclude. FILE is a path under /dev/input, and the device must be connected now. The udev rule recognizes it by its name, IDs and keys, because the number in a path like /dev/input/event5 can change, or by the link if FILE is in /dev/input/by-id/ or /dev/input/by-path/. Repeat this option for multiple devices. Cannot be used with --auto-all-keyboards.")
+        )
+        .args(virtual_keyboard_args())
       )
       .subcommand(Command::new("install-completions")
         .about("Install tab completion for Bash and Zsh. When run as root, installs for all users under /usr/local/share; otherwise installs for the current user. Not needed if you installed totalmapper from a .deb package.")
@@ -263,9 +276,7 @@ fn main() {
         let auto_all_keyboards = m.get_flag("auto_all_keyboards");
         let verbose = m.get_flag("verbose");
         let only_if_keyboard = m.get_flag("only_if_keyboard");
-        let excludes: Vec<&str> = m.get_many::<String>("exclude")
-          .map(|vals| vals.map(|s| s.as_str()).collect())
-          .unwrap_or_default();
+        let selection = find_keyboard_selection(m);
         let tablet_mode_switch_device = m.get_one::<String>("tablet_mode_switch_device").map(|s| s.as_str());
 
         match (all_keyboards, dev_files.as_ref(), auto_all_keyboards) {
@@ -282,7 +293,7 @@ fn main() {
             println!("Error: Must specify either --dev-file, --all-keyboards, or --auto-all-keyboards, not both");
           },
           (true, _, _) => {
-            match remapping_loop::do_remapping_loop_all_devices(&layout, &excludes, verbose) {
+            match remapping_loop::do_remapping_loop_all_devices(&layout, &selection, verbose) {
               Ok(_) => (),
               Err(err) => {
                 println!("Error: {}", err);
@@ -294,7 +305,7 @@ fn main() {
             match remapping_loop::do_remapping_loop_multiple_devices(
                 devs,
                 only_if_keyboard,
-                &excludes,
+                &selection,
                 &layout,
                 &tablet_mode_switch_device,
                 verbose)
@@ -307,7 +318,7 @@ fn main() {
             }
           },
           (_, _, true) => {
-            match remapping_loop::do_remapping_loop_auto_all_devices(&layout, &excludes, verbose) {
+            match remapping_loop::do_remapping_loop_auto_all_devices(&layout, &selection, verbose) {
               Ok(_) => (),
               Err(err) => {
                 println!("Error: {}", err);
@@ -401,9 +412,7 @@ fn main() {
         std::process::exit(1);
       },
       Ok(layout) => {
-        let excludes: Vec<&str> = m.get_many::<String>("exclude")
-          .map(|vals| vals.map(|s| s.as_str()).collect())
-          .unwrap_or_default();
+        let selection = find_keyboard_selection(m);
 
         let mode = if m.get_flag("auto_all_keyboards") {
           ServiceMode::AutoAllKeyboards
@@ -412,14 +421,22 @@ fn main() {
           ServiceMode::UdevRule
         };
 
-        match udev_utils::add_systemd_service(&layout.source, excludes.into_iter(), mode) {
+        let dev_files = match find_service_dev_files(m, mode) {
+          Err(msg) => {
+            println!("{}", msg);
+            std::process::exit(1);
+          },
+          Ok(dev_files) => dev_files
+        };
+
+        match udev_utils::add_systemd_service(&layout.source, &selection, &dev_files, mode) {
           Err(msg) => {
             println!("{}", msg);
             std::process::exit(1);
           },
           Ok(_) => {
             if m.get_flag("and_start") {
-              match udev_utils::start_systemd_service(mode) {
+              match udev_utils::start_systemd_service(&selection, &dev_files, mode) {
                 Err(msg) => {
                   println!("{}", msg);
                   std::process::exit(1);
@@ -452,6 +469,39 @@ fn main() {
   else {
     app.print_long_help().unwrap();
   }
+}
+
+fn virtual_keyboard_args() -> [Arg; 2] {
+  [
+    Arg::new("include_virtual_by_pattern")
+      .long("include-virtual-by-pattern")
+      .value_name("PATTERN")
+      .action(ArgAction::Append)
+      .help_heading("DEVICE SELECTION")
+      .help("Also remap virtual keyboards (those created by software, such as remote desktop) with names matching glob-style pattern. By default they are not remapped, because that would garble the output of, for example, transcription software. To see their names, run `totalmapper list-keyboards`. Repeat this option to include multiple patterns. --exclude wins over this option."),
+    Arg::new("include_all_virtual")
+      .long("include-all-virtual")
+      .action(ArgAction::SetTrue)
+      .help_heading("DEVICE SELECTION")
+      .help("Also remap all virtual keyboards, except totalmapper's own and those matching --exclude.")
+  ]
+}
+
+fn find_keyboard_selection(m: &ArgMatches) -> KeyboardSelection {
+  let strings = |id: &str| m.get_many::<String>(id).map(|vals| vals.cloned().collect()).unwrap_or_default();
+  KeyboardSelection {
+    excludes: strings("exclude"),
+    include_all_virtual: m.get_flag("include_all_virtual"),
+    include_virtual_patterns: strings("include_virtual_by_pattern")
+  }
+}
+
+fn find_service_dev_files(m: &ArgMatches, mode: ServiceMode) -> Result<Vec<DevFile>, String> {
+  let paths: Vec<&String> = m.get_many::<String>("dev_file").map(|vals| vals.collect()).unwrap_or_default();
+  if mode == ServiceMode::AutoAllKeyboards && !paths.is_empty() {
+    return Err("Error: --dev-file cannot be used with --auto-all-keyboards. To include a virtual keyboard, use --include-virtual-by-pattern.".to_string());
+  }
+  paths.into_iter().map(|p| DevFile::look_up(p)).collect()
 }
 
 fn customization_args() -> [Arg; 2] {
