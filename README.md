@@ -113,6 +113,47 @@ Define your own layout (see below) and remap your keyboard with:
 totalmapper remap --layout-file my-layout.json --all-keyboards
 ```
 
+## Editing a layout in the terminal
+
+Instead of writing JSON by hand, you can fill in a grid of keys. To start from a builtin layout and save to a new file:
+
+```sh
+totalmapper edit-layout my-layout.json --default-layout caps-for-movement
+```
+
+Leave out `--default-layout` to start with an empty layout, or to edit a file that already exists.
+
+```
+ my-layout.json
+Modifiers: [ ] @shift  [ ] @ctrl  [ ] LEFTALT  [ ] RIGHTALT  [ ] LEFTMETA
+           [x] CAPSLOCK  [ ] TAB  other...
+Keys:      [Letters 10] F keys  Navigation  Numpad  Space row  Other
+┌`───┬1───┬2───┬3───┬4───┬5───┬6───┬7───┬8───┬9───┬0───┬-───┬=───┬Backspace┐
+│    │    │    │    │    │    │    │    │    │    │    │    │    │         │
+│    │    │    │    │    │    │    │    │    │    │    │    │    │         │
+├Tab─┴──┬Q┴──┬W┴──┬E┴──┬R┴──┬T┴──┬Y┴──┬U┴──┬I┴──┬O┴──┬P┴──┬[┴──┬]┴──┬\─────┤
+│       │    │    │    │    │    │    │    │    │    │    │    │    │      │
+│       │    │    │    │    │    │    │PgUp│ Up │    │    │    │    │      │
+├CapsLock┬A──┴┬S──┴┬D──┴┬F──┴┬G──┴┬H──┴┬J──┴┬K──┴┬L──┴┬;──┴┬'──┴┬Enter─────┤
+│        │    │    │    │    │    │    │    │    │    │    │    │          │
+│########│    │    │    │    │    │Home│Left│Down│Rght│End │    │          │
+├Shift───┴─┬Z─┴─┬X─┴─┬C─┴─┬V─┴─┬B─┴─┬N─┴─┬M─┴─┬,─┴─┬.─┴─┬/─┴─┬Shift────────┤
+│          │    │    │    │    │    │Ctrl│    │Ctrl│    │    │             │
+│          │    │    │    │    │    │Left│PgDn│Rght│    │    │             │
+└──────────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴─────────────┘
+```
+
+Turn on the modifiers at the top (<kbd>F2</kbd>), then move to a key with the arrows and type its code:
+
+* A character, such as `a`, `A` or `<`
+* The name of a key, such as `left` or `volumeup`, with or without modifiers, such as `ctrl+left`
+* `none` to make the key do nothing
+* `@` and a name, such as `@symbol`, to make the key a modifier. See [modifier aliases](#modifier-aliases).
+
+<kbd>Delete</kbd> removes the mapping, so that the key does whatever it would do otherwise. <kbd>F3</kbd> switches to other keys, such as the F keys or the numpad, and <kbd>F4</kbd> to the next combination of modifiers that the layout uses. The bottom line shows the other shortcuts.
+
+Mappings that you don't change stay in the file exactly as they were written. The editor can't change options such as `repeat` and `absorbing`, but it keeps them when you change a code. If you installed the systemd service, run `add-systemd-service` again after changing the file.
+
 ## Customizing a layout
 
 To change a few keys of a builtin layout without copying the whole thing, append your own mappings to it with `--customize`:

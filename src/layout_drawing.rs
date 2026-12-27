@@ -28,8 +28,8 @@ none   does nothing
 ";
 
 lazy_static! {
-  static ref ROWS: Vec<Vec<(KeyCode, usize)>> = physical_rows();
-  static ref KEY_CHARS: HashMap<(bool, KeyCode), char> =
+  pub static ref ROWS: Vec<Vec<(KeyCode, usize)>> = physical_rows();
+  pub static ref KEY_CHARS: HashMap<(bool, KeyCode), char> =
     CHAR_ACCESS_MAP.iter().map(|(ch, sink)| ((sink.sh, sink.k), *ch)).collect();
 }
 
@@ -58,7 +58,7 @@ fn physical_rows() -> Vec<Vec<(KeyCode, usize)>> {
 
 /// What pressing a key does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Action {
+pub enum Action {
   /// Switches to another layer, by the name of the modifier alias.
   Alias(String),
   /// Types `keys` with `modifiers` held. Both are empty if nothing happens.
@@ -267,12 +267,12 @@ fn find_action(layout: &Layout, modifiers: &[KeyCode], key: KeyCode) -> Action {
   Action::Keys { modifiers, keys }
 }
 
-fn is_modifier(k: &KeyCode) -> bool {
+pub fn is_modifier(k: &KeyCode) -> bool {
   matches!(k, LEFTSHIFT | RIGHTSHIFT | LEFTCTRL | RIGHTCTRL | LEFTALT | RIGHTALT | LEFTMETA | RIGHTMETA)
 }
 
 /// Right alt stays distinct because it is often AltGr.
-fn either_side(modifier: KeyCode) -> KeyCode {
+pub fn either_side(modifier: KeyCode) -> KeyCode {
   match modifier {
     RIGHTSHIFT => LEFTSHIFT,
     RIGHTCTRL => LEFTCTRL,
@@ -377,13 +377,13 @@ fn wrap_notes(notes: &[String]) -> String {
   res
 }
 
-struct Label {
-  modifiers: String,
-  text: String,
-  is_cut: bool
+pub struct Label {
+  pub modifiers: String,
+  pub text: String,
+  pub is_cut: bool
 }
 
-fn label_action(action: &Action, width: usize) -> Label {
+pub fn label_action(action: &Action, width: usize) -> Label {
   let (modifiers, text) = match action {
     Action::Alias(name) => (String::new(), name.clone()),
     Action::Keys { modifiers, keys } => match (&modifiers[..], &keys[..]) {
@@ -436,7 +436,7 @@ fn fold_shift(modifiers: &[KeyCode], key: KeyCode) -> (Vec<KeyCode>, Option<char
   }
 }
 
-fn describe_action(action: &Action) -> String {
+pub fn describe_action(action: &Action) -> String {
   match action {
     Action::Alias(name) => format!("@{}", name),
     Action::Keys { modifiers, keys } => {
@@ -447,7 +447,7 @@ fn describe_action(action: &Action) -> String {
 }
 
 /// The name used in the JSON format.
-fn key_name(k: &KeyCode) -> String {
+pub fn key_name(k: &KeyCode) -> String {
   match serde_json::to_value(k) {
     Ok(serde_json::Value::String(name)) => name,
     _ => k.to_string()
@@ -455,7 +455,7 @@ fn key_name(k: &KeyCode) -> String {
 }
 
 /// The full name if it fits in `width`, otherwise an abbreviation.
-fn short_name(k: &KeyCode, width: usize) -> String {
+pub fn short_name(k: &KeyCode, width: usize) -> String {
   let (full, short) = match k {
     LEFTSHIFT | RIGHTSHIFT => ("Shift", "Shft"),
     LEFTCTRL | RIGHTCTRL => ("Ctrl", "Ctrl"),
@@ -493,7 +493,7 @@ fn short_name(k: &KeyCode, width: usize) -> String {
   if full.len() <= width { full.to_string() } else { short.to_string() }
 }
 
-fn same_elements<T: PartialEq>(a: &[T], b: &[T]) -> bool {
+pub fn same_elements<T: PartialEq>(a: &[T], b: &[T]) -> bool {
   a.len() == b.len() && a.iter().all(|x| b.contains(x))
 }
 

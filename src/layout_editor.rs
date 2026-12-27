@@ -1,0 +1,1293 @@
+// vim: shiftwidth=2
+
+//! The user interface of `edit-layout`.
+
+use std::collections::BTreeMap;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::event::{self, Event, KeyCode as Key, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::style::{Attribute, Print, SetAttribute};
+use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::{execute, queue};
+use lazy_static::lazy_static;
+use crate::fancy_keys::Modifier;
+use crate::keys::KeyCode::{self, *};
+use crate::layout_drawing::{describe_action, key_name, label_action, same_elements, short_name, KEY_CHARS, ROWS};
+use crate::layout_editing::{describe_code, modifier_name, parse_code, parse_modifier_name, Cell, Code, EditableLayout, EMPTY_LAYOUT};
+
+const MIN_WIDTH: usize = 80;
+const MIN_HEIGHT: usize = 24;
+const MAX_KEY_ROWS: usize = 5;
+/// A border and two lines of text
+const KEY_HEIGHT: usize = 3;
+
+/// One row of keys, with their widths. `None` is a gap.
+type Row = Vec<(Option<KeyCode>, usize)>;
+
+const VIEW_NAMES: [&str; 6] = ["Letters", "F keys", "Navigation", "Numpad", "Space row", "Other"];
+const OTHER_VIEW: usize = 5;
+
+lazy_static! {
+  static ref VIEWS: [Vec<Row>; 5] = {
+    let from_drawing = |rows: &[Vec<(KeyCode, usize)>]| -> Vec<Row> {
+      rows.iter().map(|row| row.iter().map(|(k, width)| (Some(*k), *width)).collect()).collect()
+    };
+    let same_width = |width: usize, rows: &[&[Option<KeyCode>]]| -> Vec<Row> {
+      rows.iter().map(|row| row.iter().map(|k| (*k, width)).collect()).collect()
+    };
+    [
+      from_drawing(&ROWS[.. 4]),
+      same_width(6, &[
+        &[Some(ESC), Some(F1), Some(F2), Some(F3), Some(F4), Some(F5), Some(F6),
+          Some(F7), Some(F8), Some(F9), Some(F10), Some(F11), Some(F12)]
+      ]),
+      same_width(11, &[
+        &[Some(SYSRQ), Some(SCROLLLOCK), Some(PAUSE)],
+        &[Some(INSERT), Some(HOME), Some(PAGEUP)],
+        &[Some(DELETE), Some(END), Some(PAGEDOWN)],
+        &[None, Some(UP), None],
+        &[Some(LEFT), Some(DOWN), Some(RIGHT)]
+      ]),
+      {
+        let mut rows = same_width(9, &[
+          &[Some(NUMLOCK), Some(KPSLASH), Some(KPASTERISK), Some(KPMINUS)],
+          &[Some(KP7), Some(KP8), Some(KP9), Some(KPPLUS)],
+          &[Some(KP4), Some(KP5), Some(KP6)],
+          &[Some(KP1), Some(KP2), Some(KP3), Some(KPENTER)]
+        ]);
+        rows.push(vec![(Some(KP0), 18), (Some(KPDOT), 9)]);
+        rows
+      },
+      from_drawing(&ROWS[4 ..])
+    ]
+  };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Style {
+  bold: bool,
+  dim: bool,
+  reverse: bool
+}
+const PLAIN: Style = Style { bold: false, dim: false, reverse: false };
+const BOLD: Style = Style { bold: true, dim: false, reverse: false };
+const DIM: Style = Style { bold: false, dim: true, reverse: false };
+
+struct Screen {
+  width: usize,
+  height: usize,
+  cells: Vec<(char, Style)>,
+  cursor: Option<(usize, usize)>
+}
+
+impl Screen {
+  fn new(width: usize, height: usize) -> Screen {
+    Screen { width, height, cells: vec![(' ', PLAIN); width*height], cursor: None }
+  }
+
+  /// Cuts off what does not fit. Returns the column after the text.
+  fn put(&mut self, x: usize, y: usize, text: &str, style: Style) -> usize {
+    let mut x = x;
+    for ch in text.chars() {
+      if x < self.width && y < self.height {
+        // A control character, such as in a file name, would break the screen
+        self.cells[y*self.width + x] = (if ch.is_control() { '?' } else { ch }, style);
+      }
+      x += 1;
+    }
+    x
+  }
+
+  fn row(&self, y: usize) -> &[(char, Style)] {
+    &self.cells[y*self.width .. (y + 1)*self.width]
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+  Modifiers,
+  Views,
+  Keys
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromptKind {
+  Code,
+  Modifier,
+  FindKey,
+  SaveAs { then_quit: bool }
+}
+
+struct Prompt {
+  kind: PromptKind,
+  text: String,
+  error: Option<String>
+}
+
+struct Editor {
+  /// For undo and redo
+  history: Vec<EditableLayout>,
+  position: usize,
+  /// The text on the disk, or what a new layout starts with
+  saved_text: String,
+  path: Option<PathBuf>,
+  /// Whether anything has been written, to `path`
+  has_saved: bool,
+
+  modifiers: Vec<Modifier>,
+  /// Modifiers added to the list by name
+  extra_modifiers: Vec<Modifier>,
+  /// Keys added to the last view by name
+  extra_keys: Vec<KeyCode>,
+
+  focus: Focus,
+  modifier_cursor: usize,
+  view: usize,
+  /// The selected key in each view
+  selected: [KeyCode; 6],
+  prompt: Option<Prompt>,
+  is_quitting: bool,
+  message: String,
+  is_done: bool
+}
+
+impl Editor {
+  fn new(layout: EditableLayout, path: Option<PathBuf>) -> Editor {
+    Editor {
+      saved_text: layout.text(),
+      history: vec![layout],
+      position: 0,
+      path,
+      has_saved: false,
+      modifiers: vec![],
+      extra_modifiers: vec![],
+      extra_keys: vec![],
+      focus: Focus::Keys,
+      modifier_cursor: 0,
+      view: 0,
+      selected: [Q, F1, HOME, KP7, SPACE, K102ND],
+      prompt: None,
+      is_quitting: false,
+      message: String::new(),
+      is_done: false
+    }
+  }
+
+  fn layout(&self) -> &EditableLayout {
+    &self.history[self.position]
+  }
+
+  fn is_modified(&self) -> bool {
+    self.layout().text() != self.saved_text
+  }
+
+  fn key(&self) -> KeyCode {
+    self.selected[self.view]
+  }
+
+  fn rows(&self) -> Vec<Row> {
+    if self.view != OTHER_VIEW {
+      return VIEWS[self.view].clone();
+    }
+    self.other_keys().chunks(5).map(|keys| keys.iter().map(|k| (Some(*k), 15)).collect()).collect()
+  }
+
+  fn other_keys(&self) -> Vec<KeyCode> {
+    let mut res = vec![K102ND];
+    for key in self.layout().mapped_keys().into_iter().chain(self.extra_keys.iter().copied()) {
+      if find_view(key) == OTHER_VIEW && !res.contains(&key) {
+        res.push(key);
+      }
+    }
+    res
+  }
+
+  fn modifier_items(&self) -> Vec<Modifier> {
+    let aliases = self.layout().aliases();
+    let mut res: Vec<Modifier> = aliases.iter().map(|(name, _)| Modifier::Alias(name.clone())).collect();
+    for key in [LEFTSHIFT, RIGHTSHIFT, LEFTCTRL, RIGHTCTRL, LEFTALT, RIGHTALT, LEFTMETA, CAPSLOCK, TAB] {
+      if !aliases.iter().any(|(_, keys)| keys.contains(&vec![key])) {
+        res.push(Modifier::Key(key));
+      }
+    }
+    for modifier in self.layout().layers().into_iter().flatten().chain(self.extra_modifiers.iter().cloned()) {
+      if matches!(modifier, Modifier::Key(_)) && !res.contains(&modifier) {
+        res.push(modifier);
+      }
+    }
+    res
+  }
+
+  fn toggle_modifier(&mut self, modifier: &Modifier) {
+    if self.modifiers.contains(modifier) {
+      self.modifiers.retain(|m| m != modifier);
+      return;
+    }
+    // The same key can't be held twice, e.g. for @shift and for LEFTSHIFT
+    let keys = self.layout().modifier_keys(modifier).concat();
+    let mut modifiers = self.modifiers.clone();
+    modifiers.retain(|m| !self.layout().modifier_keys(m).concat().iter().any(|k| keys.contains(k)));
+    modifiers.push(modifier.clone());
+    self.set_modifiers(modifiers);
+  }
+
+  /// Puts them in the order of the list. Leaves out those that don't exist.
+  fn set_modifiers(&mut self, modifiers: Vec<Modifier>) {
+    self.modifiers = self.modifier_items().into_iter().filter(|m| modifiers.contains(m)).collect();
+  }
+
+  fn change(&mut self, layout: EditableLayout) {
+    if layout.text() != self.layout().text() {
+      self.history.truncate(self.position + 1);
+      self.history.push(layout);
+      self.position += 1;
+    }
+    self.after_change();
+  }
+
+  /// Some modifiers and keys are only there because of the mappings.
+  fn after_change(&mut self) {
+    self.set_modifiers(self.modifiers.clone());
+    self.modifier_cursor = self.modifier_cursor.min(self.modifier_items().len());
+    if !self.other_keys().contains(&self.selected[OTHER_VIEW]) {
+      self.selected[OTHER_VIEW] = K102ND;
+    }
+  }
+
+  fn combination_name(&self) -> String {
+    let mut names: Vec<String> = self.modifiers.iter().map(modifier_name).collect();
+    names.push(key_name(&self.key()));
+    names.join(" + ")
+  }
+
+  // Input
+
+  fn handle_key(&mut self, key: KeyEvent) {
+    self.message.clear();
+    if self.is_quitting {
+      self.is_quitting = false;
+      match key.code {
+        Key::Char('y') | Key::Char('Y') => self.save(true),
+        Key::Char('n') | Key::Char('N') => self.is_done = true,
+        _ => ()
+      }
+    }
+    else if self.prompt.is_some() {
+      self.handle_prompt_key(key);
+    }
+    else if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+      match key.code {
+        Key::Char(ch) if key.modifiers.contains(KeyModifiers::CONTROL) => self.handle_command(ch.to_ascii_lowercase()),
+        _ => ()
+      }
+    }
+    else {
+      match key.code {
+        Key::F(2) => {
+          self.focus = if self.focus == Focus::Modifiers { Focus::Keys } else { Focus::Modifiers };
+        },
+        Key::F(3) => self.switch_view(1),
+        Key::F(4) => self.next_layer(),
+        Key::Esc => self.focus = Focus::Keys,
+        _ => match self.focus {
+          Focus::Modifiers => self.handle_modifiers_key(key.code),
+          Focus::Views => self.handle_views_key(key.code),
+          Focus::Keys => self.handle_grid_key(key.code)
+        }
+      }
+    }
+  }
+
+  fn handle_command(&mut self, ch: char) {
+    match ch {
+      's' => self.save(false),
+      'q' | 'c' => {
+        if self.is_modified() {
+          self.is_quitting = true;
+        } else {
+          self.is_done = true;
+        }
+      },
+      'z' if self.position > 0 => {
+        self.position -= 1;
+        self.after_change();
+      },
+      'z' => self.message = "Nothing to undo.".to_string(),
+      'y' if self.position + 1 < self.history.len() => {
+        self.position += 1;
+        self.after_change();
+      },
+      'y' => self.message = "Nothing to redo.".to_string(),
+      'f' => self.open_prompt(PromptKind::FindKey, String::new()),
+      _ => ()
+    }
+  }
+
+  fn handle_modifiers_key(&mut self, key: Key) {
+    let items = self.modifier_items();
+    match key {
+      Key::Left => self.modifier_cursor = self.modifier_cursor.saturating_sub(1),
+      Key::Right => self.modifier_cursor = (self.modifier_cursor + 1).min(items.len()),
+      Key::Home => self.modifier_cursor = 0,
+      Key::End => self.modifier_cursor = items.len(),
+      Key::Down => self.focus = Focus::Views,
+      Key::Char(' ') | Key::Enter => match items.get(self.modifier_cursor) {
+        Some(modifier) => self.toggle_modifier(modifier),
+        None => self.open_prompt(PromptKind::Modifier, String::new())
+      },
+      _ => ()
+    }
+  }
+
+  fn handle_views_key(&mut self, key: Key) {
+    match key {
+      Key::Left => self.switch_view(VIEW_NAMES.len() - 1),
+      Key::Right => self.switch_view(1),
+      Key::Up => self.focus = Focus::Modifiers,
+      Key::Down | Key::Enter => self.focus = Focus::Keys,
+      _ => ()
+    }
+  }
+
+  fn switch_view(&mut self, by: usize) {
+    self.view = (self.view + by) % VIEW_NAMES.len();
+  }
+
+  fn next_layer(&mut self) {
+    let layers = self.layout().layers();
+    let current = layers.iter().position(|l| same_elements(l, &self.modifiers));
+    let next = current.map_or(0, |i| (i + 1) % layers.len());
+    self.set_modifiers(layers[next].clone());
+  }
+
+  fn handle_grid_key(&mut self, key: Key) {
+    match key {
+      Key::Left => self.move_sideways(-1),
+      Key::Right => self.move_sideways(1),
+      Key::Tab => self.next_key(1),
+      Key::BackTab => self.next_key(-1),
+      Key::Up => self.move_vertically(-1),
+      Key::Down => self.move_vertically(1),
+      Key::Enter => {
+        let text = self.layout().code_text(&self.modifiers, self.key());
+        self.edit_code(text);
+      },
+      Key::Char(ch) => self.edit_code(ch.to_string()),
+      Key::Delete | Key::Backspace => self.clear_key(),
+      _ => ()
+    }
+  }
+
+  fn move_sideways(&mut self, by: isize) {
+    let rows = self.rows();
+    let row = rows.iter().map(|row| row.iter().filter_map(|(k, _)| *k).collect::<Vec<_>>())
+      .find(|keys| keys.contains(&self.key())).unwrap_or_default();
+    let i = row.iter().position(|k| *k == self.key()).unwrap_or(0) as isize + by;
+    if i >= 0 && (i as usize) < row.len() {
+      self.selected[self.view] = row[i as usize];
+    }
+  }
+
+  /// Like moving sideways, but continues on the next row.
+  fn next_key(&mut self, by: isize) {
+    let keys: Vec<KeyCode> = self.rows().into_iter().flatten().filter_map(|(k, _)| k).collect();
+    let i = keys.iter().position(|k| *k == self.key()).unwrap_or(0) as isize + by;
+    self.selected[self.view] = keys[i.rem_euclid(keys.len() as isize) as usize];
+  }
+
+  fn move_vertically(&mut self, by: isize) {
+    // Twice the centers, to avoid fractions
+    let centers: Vec<Vec<(KeyCode, isize)>> = self.rows().iter().map(|row| {
+      let mut x = 0;
+      row.iter().filter_map(|(key, width)| {
+        let center = (2*x + width) as isize;
+        x += width;
+        key.map(|k| (k, center))
+      }).collect()
+    }).collect();
+    let selected = centers.iter().enumerate()
+      .find_map(|(y, row)| row.iter().find(|(k, _)| *k == self.key()).map(|(_, x)| (*x, y as isize)));
+    if let Some((x, y)) = selected {
+      if y + by < 0 {
+        self.focus = Focus::Views;
+      }
+      else if let Some(row) = centers.get((y + by) as usize) {
+        if let Some((key, _)) = row.iter().min_by_key(|(_, center)| (center - x).abs()) {
+          self.selected[self.view] = *key;
+        }
+      }
+    }
+  }
+
+  fn edit_code(&mut self, text: String) {
+    if self.layout().cell(&self.modifiers, self.key()) == Cell::Held {
+      self.message = format!("{} is one of the modifiers above, so it can't be mapped here.", key_name(&self.key()));
+    }
+    else {
+      self.open_prompt(PromptKind::Code, text);
+    }
+  }
+
+  fn clear_key(&mut self) {
+    match self.layout().clear(&self.modifiers, self.key()) {
+      Ok(Some(layout)) => {
+        self.change(layout);
+        if self.layout().cell(&self.modifiers, self.key()) != Cell::Empty {
+          self.message = "Cleared, but a mapping written for other modifiers still applies.".to_string();
+        }
+      },
+      Ok(None) => if let Cell::Mapped { .. } = self.layout().cell(&self.modifiers, self.key()) {
+        self.message = "This mapping is written for other modifiers. Select those to clear it.".to_string();
+      },
+      Err(error) => self.message = error
+    }
+  }
+
+  fn open_prompt(&mut self, kind: PromptKind, text: String) {
+    self.prompt = Some(Prompt { kind, text, error: None });
+  }
+
+  fn handle_prompt_key(&mut self, key: KeyEvent) {
+    let suggestion = self.suggestions().into_iter().next();
+    let prompt = match &mut self.prompt {
+      Some(prompt) => prompt,
+      None => return
+    };
+    let is_control = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+      Key::Esc => self.prompt = None,
+      Key::Char('c') if is_control => self.prompt = None,
+      Key::Char('u') if is_control => prompt.text.clear(),
+      Key::Char(ch) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+        prompt.error = None;
+        prompt.text.push(ch);
+      },
+      Key::Backspace => {
+        prompt.error = None;
+        prompt.text.pop();
+      },
+      Key::Right => if let Some(suggestion) = suggestion {
+        let start = prompt.text.rfind('+').map_or(0, |i| i + 1);
+        prompt.text.truncate(start);
+        prompt.text.push_str(&suggestion);
+      },
+      Key::Enter => self.accept_prompt(),
+      Key::Tab if prompt.kind == PromptKind::Code => {
+        self.accept_prompt();
+        if self.prompt.is_none() {
+          self.next_key(1);
+        }
+      },
+      _ => ()
+    }
+  }
+
+  fn accept_prompt(&mut self) {
+    if let Some(prompt) = self.prompt.take() {
+      let result = match prompt.kind {
+        PromptKind::Code => self.accept_code(&prompt.text),
+        PromptKind::Modifier => self.accept_modifier(&prompt.text),
+        PromptKind::FindKey => self.accept_key(&prompt.text),
+        PromptKind::SaveAs { then_quit } => self.accept_path(&prompt.text, then_quit)
+      };
+      if let Err(error) = result {
+        self.prompt = Some(Prompt { error: Some(error), ..prompt });
+      }
+    }
+  }
+
+  fn accept_code(&mut self, text: &str) -> Result<(), String> {
+    if text.is_empty() {
+      self.clear_key();
+      return Ok(());
+    }
+    // Leaving a mapping as it is should not copy it to other modifiers
+    if text == self.layout().code_text(&self.modifiers, self.key()) {
+      return Ok(());
+    }
+    let code = parse_code(text, &self.modifiers)?;
+    let (layout, notes) = self.layout().set(&self.modifiers, self.key(), &code)?;
+    self.change(layout);
+    self.message = notes.join(" ");
+    if let (Code::Alias(name), true) = (&code, self.message.is_empty()) {
+      self.message = format!("{} is now one of the modifiers above (F2).", name);
+    }
+    Ok(())
+  }
+
+  fn accept_modifier(&mut self, text: &str) -> Result<(), String> {
+    let modifier = parse_modifier_name(text)?;
+    if self.layout().modifier_keys(&modifier).is_empty() {
+      return Err(format!("There is no {0} yet. To add it, select no modifiers and give a key the code {0}", modifier_name(&modifier)));
+    }
+    if !self.modifier_items().contains(&modifier) {
+      self.extra_modifiers.push(modifier.clone());
+    }
+    if !self.modifiers.contains(&modifier) {
+      self.toggle_modifier(&modifier);
+    }
+    self.modifier_cursor = self.modifier_items().iter().position(|m| *m == modifier).unwrap_or(0);
+    Ok(())
+  }
+
+  fn accept_key(&mut self, text: &str) -> Result<(), String> {
+    match parse_modifier_name(text)? {
+      Modifier::Alias(name) => Err(format!("{} is not the name of a key", name)),
+      Modifier::Key(key) => {
+        self.view = find_view(key);
+        if self.view == OTHER_VIEW {
+          self.extra_keys.push(key);
+        }
+        self.selected[self.view] = key;
+        self.focus = Focus::Keys;
+        Ok(())
+      }
+    }
+  }
+
+  fn accept_path(&mut self, text: &str, then_quit: bool) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+      return Err("Enter the name of a file".to_string());
+    }
+    let path = match (text.strip_prefix("~/"), std::env::var_os("HOME")) {
+      (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+      _ => PathBuf::from(text)
+    };
+    if path.exists() {
+      return Err(format!("{} already exists. Choose another name", text));
+    }
+    self.write(&path)?;
+    self.path = Some(path);
+    self.is_done = then_quit;
+    Ok(())
+  }
+
+  fn save(&mut self, then_quit: bool) {
+    match self.path.clone() {
+      None => self.open_prompt(PromptKind::SaveAs { then_quit }, String::new()),
+      Some(path) => match self.write(&path) {
+        Ok(()) => self.is_done = then_quit,
+        Err(error) => self.message = error
+      }
+    }
+  }
+
+  fn write(&mut self, path: &Path) -> Result<(), String> {
+    let text = self.layout().text();
+    std::fs::write(path, &text).map_err(|e| format!("Error writing {}: {}", path.display(), e))?;
+    self.saved_text = text;
+    self.has_saved = true;
+    self.message = format!("Saved {}.", path.display());
+    Ok(())
+  }
+
+  /// Names that complete the last part of what is being typed.
+  fn suggestions(&self) -> Vec<String> {
+    let prompt = match &self.prompt {
+      Some(prompt) if !matches!(prompt.kind, PromptKind::SaveAs { .. }) => prompt,
+      _ => return vec![]
+    };
+    let part = prompt.text.rsplit('+').next().unwrap_or("").trim().to_uppercase();
+    let is_code = prompt.kind == PromptKind::Code;
+    if part.starts_with('@') {
+      let names: Vec<String> = if is_code && prompt.text.contains('+') || is_code && !self.modifiers.is_empty() {
+        self.modifiers.iter().map(modifier_name).filter(|n| n.starts_with('@')).collect()
+      } else {
+        self.layout().aliases().into_iter().map(|(name, _)| name).collect()
+      };
+      return names.into_iter().filter(|n| n.to_uppercase().starts_with(&part)).collect();
+    }
+    if part.len() < 2 {
+      return vec![];
+    }
+    let mut names: Vec<String> = crate::key_codes::get_all_keyboard_key_codes().iter().map(key_name)
+      .filter(|n| n.contains(&part)).collect();
+    names.sort_by_key(|n| (!n.starts_with(&part), n.len()));
+    names
+  }
+
+  // Output
+
+  fn draw(&self, width: usize, height: usize) -> Screen {
+    let mut screen = Screen::new(width, height);
+    if width < MIN_WIDTH || height < MIN_HEIGHT {
+      screen.put(0, 0, &format!("Please enlarge the terminal to {}x{}.", MIN_WIDTH, MIN_HEIGHT), PLAIN);
+      return screen;
+    }
+
+    let name = self.path.as_ref().map_or("new layout".to_string(), |p| p.display().to_string());
+    let state = if self.is_modified() { " (not saved)" } else { "" };
+    let reverse = Style { reverse: true, ..PLAIN };
+    screen.put(0, 0, &format!("{:<1$}", format!(" {}{}", name, state), width), reverse);
+
+    let grid_height = MAX_KEY_ROWS*KEY_HEIGHT + 1;
+    // The title, the views, the details and the help take 6 lines
+    let modifiers_height = self.draw_modifiers(&mut screen, 1, height - grid_height - 6);
+    self.draw_views(&mut screen, 1 + modifiers_height);
+    self.draw_keys(&mut screen, 2 + modifiers_height);
+    match &self.prompt {
+      Some(prompt) => self.draw_prompt(&mut screen, prompt, height - 4),
+      None => self.draw_details(&mut screen, height - 4)
+    }
+    self.draw_help(&mut screen, height - 1);
+    screen
+  }
+
+  fn draw_modifiers(&self, screen: &mut Screen, top: usize, max_height: usize) -> usize {
+    const INDENT: usize = 11;
+    let mut texts: Vec<String> = self.modifier_items().iter().map(|m| {
+      format!("[{}] {}", if self.modifiers.contains(m) { "x" } else { " " }, modifier_name(m))
+    }).collect();
+    texts.push("other...".to_string());
+
+    let mut positions = vec![];
+    let (mut x, mut y) = (INDENT, 0);
+    for text in &texts {
+      let len = text.chars().count();
+      if x > INDENT && x + len > screen.width {
+        x = INDENT;
+        y += 1;
+      }
+      positions.push((x, y));
+      x += len + 2;
+    }
+    let height = (y + 1).min(max_height);
+    let scroll = (positions[self.modifier_cursor].1 + 1).saturating_sub(height);
+
+    screen.put(0, top, "Modifiers:", BOLD);
+    for (i, (text, (x, y))) in texts.iter().zip(positions).enumerate() {
+      if y >= scroll && y < scroll + height {
+        let is_on = text.starts_with("[x]");
+        let is_selected = self.focus == Focus::Modifiers && i == self.modifier_cursor;
+        screen.put(x, top + y - scroll, text, Style { bold: is_on, dim: false, reverse: is_selected });
+      }
+    }
+    height
+  }
+
+  fn draw_views(&self, screen: &mut Screen, y: usize) {
+    let mut counts = [0; 6];
+    let keys = VIEWS.iter().flatten().flatten().filter_map(|(k, _)| *k).chain(self.other_keys());
+    for key in keys {
+      if let Cell::Mapped { .. } = self.layout().cell(&self.modifiers, key) {
+        counts[find_view(key)] += 1;
+      }
+    }
+    screen.put(0, y, "Keys:", BOLD);
+    let mut x = 11;
+    for (i, name) in VIEW_NAMES.iter().enumerate() {
+      let count = if counts[i] > 0 { format!(" {}", counts[i]) } else { String::new() };
+      let is_current = i == self.view;
+      let text = if is_current { format!("[{}{}]", name, count) } else { format!(" {}{} ", name, count) };
+      let style = Style { bold: is_current, dim: false, reverse: is_current && self.focus == Focus::Views };
+      x = screen.put(x, y, &text, style);
+    }
+  }
+
+  fn draw_keys(&self, screen: &mut Screen, top: usize) {
+    let rows = self.rows();
+    let selected_row = rows.iter().position(|row| row.iter().any(|(k, _)| *k == Some(self.key()))).unwrap_or(0);
+    let scroll = (selected_row + 1).saturating_sub(MAX_KEY_ROWS);
+
+    // Which of the four directions the lines at each point go to
+    const UP: u8 = 1;
+    const DOWN: u8 = 2;
+    const LEFT: u8 = 4;
+    const RIGHT: u8 = 8;
+    let mut lines: BTreeMap<(usize, usize), u8> = BTreeMap::new();
+    let mut add = |x: usize, y: usize, directions: u8| *lines.entry((x, y)).or_insert(0) |= directions;
+
+    let mut keys = vec![];
+    for (i, row) in rows.iter().skip(scroll).take(MAX_KEY_ROWS).enumerate() {
+      let y = top + i*KEY_HEIGHT;
+      let mut x = 0;
+      for (key, width) in row {
+        if let Some(key) = key {
+          keys.push((*key, x, y, *width));
+          let (right, bottom) = (x + width, y + KEY_HEIGHT);
+          for (y, vertical) in [(y, DOWN), (bottom, UP)] {
+            add(x, y, vertical | RIGHT);
+            add(right, y, vertical | LEFT);
+            for x in x + 1 .. right {
+              add(x, y, LEFT | RIGHT);
+            }
+          }
+          for y in y + 1 .. bottom {
+            add(x, y, UP | DOWN);
+            add(right, y, UP | DOWN);
+          }
+        }
+        x += width;
+      }
+    }
+    for ((x, y), directions) in lines {
+      const VERTICAL: u8 = UP | DOWN;
+      const HORIZONTAL: u8 = LEFT | RIGHT;
+      let ch = match (directions & VERTICAL, directions & HORIZONTAL) {
+        (VERTICAL, 0) => "│",
+        (0, HORIZONTAL) => "─",
+        (DOWN, RIGHT) => "┌",
+        (DOWN, LEFT) => "┐",
+        (UP, RIGHT) => "└",
+        (UP, LEFT) => "┘",
+        (VERTICAL, RIGHT) => "├",
+        (VERTICAL, LEFT) => "┤",
+        (DOWN, _) => "┬",
+        (UP, _) => "┴",
+        _ => "┼"
+      };
+      screen.put(x, y, ch, DIM);
+    }
+
+    for (key, x, y, width) in keys {
+      let inner = width - 1;
+      let is_selected = key == self.key();
+      let reverse = is_selected && self.focus == Focus::Keys;
+      let label: String = physical_label(key, inner).chars().take(inner).collect();
+      screen.put(x + 1, y, &label, Style { reverse, bold: is_selected, dim: false });
+
+      let (upper, lower, style) = match self.layout().cell(&self.modifiers, key) {
+        Cell::Held => (String::new(), "#".repeat(inner), DIM),
+        Cell::Empty => (String::new(), String::new(), PLAIN),
+        Cell::Mapped { action, is_inherited, .. } => {
+          let label = label_action(&action, inner);
+          (label.modifiers, label.text, if is_inherited { DIM } else { BOLD })
+        }
+      };
+      let style = Style { reverse, ..style };
+      screen.put(x + 1, y + 1, &format!("{:^1$}", upper, inner), style);
+      screen.put(x + 1, y + 2, &format!("{:^1$}", lower, inner), style);
+    }
+  }
+
+  fn draw_details(&self, screen: &mut Screen, y: usize) {
+    let name = self.combination_name();
+    match self.layout().cell(&self.modifiers, self.key()) {
+      Cell::Held => {
+        screen.put(0, y, &format!("{}: held down as a modifier", key_name(&self.key())), PLAIN);
+      },
+      Cell::Empty => {
+        screen.put(0, y, &format!("{}: no mapping", name), PLAIN);
+      },
+      Cell::Mapped { action, is_inherited, exceptions, entry } => {
+        let mut text = format!("{}: ", name);
+        let code = self.layout().code_text(&self.modifiers, self.key());
+        let description = describe_action(&action);
+        text.push_str(&description);
+        if !code.is_empty() && code.chars().count() == 1 && code.to_uppercase() != description {
+          text.push_str(&format!(", types {}", code));
+        }
+        if is_inherited {
+          text.push_str(" (written for other modifiers)");
+        }
+        else if !exceptions.is_empty() {
+          let names: Vec<String> = exceptions.iter()
+            .map(|c| c.iter().map(key_name).collect::<Vec<_>>().join(" + ")).collect();
+          text.push_str(&format!(" (but not for {})", names.join(" or ")));
+        }
+        screen.put(0, y, &text, PLAIN);
+
+        let json: Vec<char> = self.layout().entry_text(entry).chars().collect();
+        for (i, line) in json.chunks(screen.width - 2).take(2).enumerate() {
+          screen.put(2, y + 1 + i, &line.iter().collect::<String>(), DIM);
+        }
+        if json.len() > 2*(screen.width - 2) {
+          screen.put(screen.width - 3, y + 2, "...", DIM);
+        }
+      }
+    }
+  }
+
+  fn draw_prompt(&self, screen: &mut Screen, prompt: &Prompt, y: usize) {
+    let label = match prompt.kind {
+      PromptKind::Code => format!("{}: ", self.combination_name()),
+      PromptKind::Modifier => "Key to use as a modifier: ".to_string(),
+      PromptKind::FindKey => "Go to key: ".to_string(),
+      PromptKind::SaveAs { .. } => "Save as: ".to_string()
+    };
+    let x = screen.put(0, y, &label, BOLD);
+    // Show the end of a long text
+    let room = screen.width.saturating_sub(x + 1);
+    let skip = prompt.text.chars().count().saturating_sub(room);
+    let text: String = prompt.text.chars().skip(skip).collect();
+    let x = screen.put(x, y, &text, PLAIN);
+    screen.cursor = Some((x.min(screen.width - 1), y));
+
+    let hint = match (&prompt.error, prompt.kind) {
+      (Some(error), _) => error.clone(),
+      (None, PromptKind::Code) if prompt.text.is_empty() => {
+        "e.g.  a  A  <  left  ctrl+left  none (does nothing)  @name (a modifier).  Empty: no mapping".to_string()
+      },
+      (None, PromptKind::Code) => match parse_code(&prompt.text, &self.modifiers) {
+        Ok(code) => format!("= {}", describe_code(&code)),
+        Err(error) => error
+      },
+      (None, PromptKind::SaveAs { .. }) => String::new(),
+      (None, _) => "e.g.  capslock  f13  mute  space".to_string()
+    };
+    screen.put(2, y + 1, &hint, if prompt.error.is_some() { BOLD } else { PLAIN });
+
+    let mut x = 2;
+    for (i, name) in self.suggestions().iter().enumerate() {
+      let name = if i == 0 { format!("→ {}", name) } else { name.clone() };
+      if x + name.chars().count() > screen.width {
+        break;
+      }
+      x = screen.put(x, y + 2, &name, if i == 0 { PLAIN } else { DIM }) + 2;
+    }
+  }
+
+  fn draw_help(&self, screen: &mut Screen, y: usize) {
+    let bar = if self.is_quitting {
+      "Save before quitting?  y Save  n Discard changes  Esc Keep editing"
+    }
+    else if !self.message.is_empty() {
+      &self.message
+    }
+    else if let Some(prompt) = &self.prompt {
+      match prompt.kind {
+        PromptKind::Code => "Enter OK  Tab OK and next key  → Complete the name  Esc Cancel",
+        PromptKind::SaveAs { .. } => "Enter Save  Esc Cancel",
+        _ => "Enter OK  → Complete the name  Esc Cancel"
+      }
+    }
+    else {
+      match self.focus {
+        Focus::Keys if self.view == OTHER_VIEW => "Type a code  Del Clear  F2 Modifiers  F3 Keys  ^F Add a key  ^S Save  ^Q Quit",
+        Focus::Keys => "Type a code  Del Clear  F2 Modifiers  F3 Keys  F4 Layer  ^Z Undo ^S Save ^Q Quit",
+        Focus::Modifiers => "←→ Move  Space Turn on or off  F2 Back to the keys  F4 Next layer in use",
+        Focus::Views => "←→ Switch keys  ↑ Modifiers  ↓ Back to the keys  ^F Go to a key by name"
+      }
+    };
+    let style = if self.is_quitting || !self.message.is_empty() { BOLD } else { DIM };
+    screen.put(0, y, bar, style);
+  }
+}
+
+/// What is printed on the key.
+fn physical_label(key: KeyCode, width: usize) -> String {
+  match key {
+    KPSLASH => "/".to_string(),
+    KPASTERISK => "*".to_string(),
+    KPMINUS => "-".to_string(),
+    KPPLUS => "+".to_string(),
+    KPDOT => ".".to_string(),
+    KPENTER => "Enter".to_string(),
+    KP0 | KP1 | KP2 | KP3 | KP4 | KP5 | KP6 | KP7 | KP8 | KP9 => key_name(&key)[2 ..].to_string(),
+    _ => match KEY_CHARS.get(&(false, key)) {
+      Some(ch) => ch.to_uppercase().to_string(),
+      None => short_name(&key, width)
+    }
+  }
+}
+
+fn find_view(key: KeyCode) -> usize {
+  VIEWS.iter().position(|rows| rows.iter().flatten().any(|(k, _)| *k == Some(key))).unwrap_or(OTHER_VIEW)
+}
+
+/// Restores the terminal when dropped.
+struct TerminalGuard;
+
+impl TerminalGuard {
+  fn new() -> std::io::Result<TerminalGuard> {
+    terminal::enable_raw_mode()?;
+    let guard = TerminalGuard;
+    execute!(std::io::stdout(), EnterAlternateScreen)?;
+    Ok(guard)
+  }
+}
+
+impl Drop for TerminalGuard {
+  fn drop(&mut self) {
+    let _ = execute!(std::io::stdout(), SetAttribute(Attribute::Reset), Show, LeaveAlternateScreen);
+    let _ = terminal::disable_raw_mode();
+  }
+}
+
+/// Draws only the lines that changed.
+fn show(screen: &Screen, previous: Option<&Screen>) -> std::io::Result<()> {
+  let mut out = std::io::BufWriter::new(std::io::stdout());
+  queue!(out, Hide)?;
+  let previous = previous.filter(|p| (p.width, p.height) == (screen.width, screen.height));
+  if previous.is_none() {
+    queue!(out, Clear(ClearType::All))?;
+  }
+  for y in 0 .. screen.height {
+    let row = screen.row(y);
+    if previous.map_or(false, |p| p.row(y) == row) {
+      continue;
+    }
+    queue!(out, MoveTo(0, y as u16))?;
+    let mut current = None;
+    for (ch, style) in row {
+      if current != Some(*style) {
+        queue!(out, SetAttribute(Attribute::Reset))?;
+        for (is_on, attribute) in [(style.bold, Attribute::Bold), (style.dim, Attribute::Dim), (style.reverse, Attribute::Reverse)] {
+          if is_on {
+            queue!(out, SetAttribute(attribute))?;
+          }
+        }
+        current = Some(*style);
+      }
+      queue!(out, Print(ch))?;
+    }
+    queue!(out, SetAttribute(Attribute::Reset))?;
+  }
+  if let Some((x, y)) = screen.cursor {
+    queue!(out, MoveTo(x as u16, y as u16), Show)?;
+  }
+  out.flush()
+}
+
+fn run(editor: &mut Editor) -> std::io::Result<()> {
+  let _guard = TerminalGuard::new()?;
+  let mut previous: Option<Screen> = None;
+  while !editor.is_done {
+    let (width, height) = terminal::size()?;
+    let screen = editor.draw(width as usize, height as usize);
+    show(&screen, previous.as_ref())?;
+    previous = Some(screen);
+    match event::read()? {
+      Event::Key(key) if key.kind != KeyEventKind::Release => editor.handle_key(key),
+      // The terminal may have lost part of the picture
+      Event::Resize(_, _) => previous = None,
+      _ => ()
+    }
+  }
+  Ok(())
+}
+
+fn open(path: Option<&Path>, default_layout: Option<&str>) -> Result<Editor, String> {
+  let exists = path.map_or(false, |p| p.exists());
+  let (source, name) = match (path, default_layout) {
+    (Some(path), Some(_)) if exists => {
+      return Err(format!("Error: {} already exists. To edit it, leave out --default-layout. To start again from a builtin layout, choose another file.", path.display()));
+    },
+    (Some(path), None) if exists => {
+      let source = std::fs::read_to_string(path).map_err(|e| format!("Error reading {}: {}", path.display(), e))?;
+      (source, path.display().to_string())
+    },
+    (_, Some(name)) => match crate::default_fancy_layouts::DEFAULT_LAYOUTS.get(name) {
+      None => return Err(format!("Error: no builtin layout named {}", name)),
+      Some(source) => (format!("{}\n", source), name.to_string())
+    },
+    (_, None) => (EMPTY_LAYOUT.to_string(), "empty layout".to_string())
+  };
+  let layout = EditableLayout::parse(&source).map_err(|e| format!("Error in {}: {}", name, e))?;
+  Ok(Editor::new(layout, path.map(|p| p.to_path_buf())))
+}
+
+/// Edits the layout in the file `path`, which doesn't have to exist yet.
+pub fn edit_layout(path: Option<&str>, default_layout: Option<&str>) -> Result<(), String> {
+  let mut editor = open(path.map(Path::new), default_layout)?;
+  if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    return Err("Error: edit-layout must be run in a terminal".to_string());
+  }
+
+  // Otherwise the message would disappear along with the alternate screen
+  let default_hook = std::panic::take_hook();
+  std::panic::set_hook(Box::new(move |info| {
+    drop(TerminalGuard);
+    default_hook(info);
+  }));
+  run(&mut editor).map_err(|e| format!("Error using the terminal: {}", e))?;
+
+  if let (true, Some(path)) = (editor.has_saved, &editor.path) {
+    println!("Saved {}. To use it, run:", path.display());
+    println!("  totalmapper remap --layout-file {} --all-keyboards", quote(&path.display().to_string()));
+  }
+  Ok(())
+}
+
+fn quote(path: &str) -> String {
+  if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-~".contains(c)) {
+    path.to_string()
+  } else {
+    format!("'{}'", path.replace('\'', "'\\''"))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn editor(default_layout: Option<&str>) -> Editor {
+    open(None, default_layout).unwrap()
+  }
+
+  fn press(editor: &mut Editor, key: Key) {
+    editor.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+  }
+
+  fn control(editor: &mut Editor, ch: char) {
+    editor.handle_key(KeyEvent::new(Key::Char(ch), KeyModifiers::CONTROL));
+  }
+
+  fn type_text(editor: &mut Editor, text: &str) {
+    for ch in text.chars() {
+      press(editor, Key::Char(ch));
+    }
+  }
+
+  fn lines(editor: &Editor) -> Vec<String> {
+    let screen = editor.draw(MIN_WIDTH, MIN_HEIGHT);
+    (0 .. screen.height).map(|y| screen.row(y).iter().map(|(ch, _)| *ch).collect::<String>().trim_end().to_string()).collect()
+  }
+
+  fn assert_shows(editor: &Editor, text: &str) {
+    let lines = lines(editor).join("\n");
+    assert!(lines.contains(text), "{:?} is not in:\n{}", text, lines);
+  }
+
+  fn temp_file(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("totalmapper-editor-test-{}-{}", std::process::id(), name));
+    let _ = std::fs::remove_file(&path);
+    path
+  }
+
+  #[test]
+  fn shows_the_letters_first() {
+    let expected = r#"
+ new layout
+Modifiers: [ ] @shift  [ ] @ctrl  [ ] LEFTALT  [ ] RIGHTALT  [ ] LEFTMETA
+           [x] CAPSLOCK  [ ] TAB  other...
+Keys:      [Letters 10] F keys  Navigation  Numpad  Space row  Other
+┌`───┬1───┬2───┬3───┬4───┬5───┬6───┬7───┬8───┬9───┬0───┬-───┬=───┬Backspace┐
+│    │    │    │    │    │    │    │    │    │    │    │    │    │         │
+│    │    │    │    │    │    │    │    │    │    │    │    │    │         │
+├Tab─┴──┬Q┴──┬W┴──┬E┴──┬R┴──┬T┴──┬Y┴──┬U┴──┬I┴──┬O┴──┬P┴──┬[┴──┬]┴──┬\─────┤
+│       │    │    │    │    │    │    │    │    │    │    │    │    │      │
+│       │    │    │    │    │    │    │PgUp│ Up │    │    │    │    │      │
+├CapsLock┬A──┴┬S──┴┬D──┴┬F──┴┬G──┴┬H──┴┬J──┴┬K──┴┬L──┴┬;──┴┬'──┴┬Enter─────┤
+│        │    │    │    │    │    │    │    │    │    │    │    │          │
+│########│    │    │    │    │    │Home│Left│Down│Rght│End │    │          │
+├Shift───┴─┬Z─┴─┬X─┴─┬C─┴─┬V─┴─┬B─┴─┬N─┴─┬M─┴─┬,─┴─┬.─┴─┬/─┴─┬Shift────────┤
+│          │    │    │    │    │    │Ctrl│    │Ctrl│    │    │             │
+│          │    │    │    │    │    │Left│PgDn│Rght│    │    │             │
+└──────────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴─────────────┘
+
+
+
+CAPSLOCK + Q: no mapping
+
+
+Type a code  Del Clear  F2 Modifiers  F3 Keys  F4 Layer  ^Z Undo ^S Save ^Q Quit"#;
+    let mut editor = editor(Some("caps-for-movement"));
+    press(&mut editor, Key::F(4));
+    assert_eq!(format!("\n{}", lines(&editor).join("\n")), expected);
+  }
+
+  #[test]
+  fn builds_a_layout_and_saves_it() {
+    let path = temp_file("new.json");
+    let mut editor = open(Some(&path), None).unwrap();
+    // Up to the modifiers, and turn on CAPSLOCK
+    editor.selected[0] = K1;
+    press(&mut editor, Key::Up);
+    press(&mut editor, Key::Up);
+    assert_eq!(editor.focus, Focus::Modifiers);
+    for _ in 0 .. 5 {
+      press(&mut editor, Key::Right);
+    }
+    press(&mut editor, Key::Char(' '));
+    press(&mut editor, Key::Esc);
+    assert_shows(&editor, "[x] CAPSLOCK");
+    editor.selected[0] = Q;
+
+    // Tab continues with the next key
+    type_text(&mut editor, "esc");
+    press(&mut editor, Key::Tab);
+    assert_shows(&editor, "CAPSLOCK alone now does nothing");
+    type_text(&mut editor, "ctrl+lef");
+    press(&mut editor, Key::Right);
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "CAPSLOCK + W: LEFTCTRL+LEFT");
+    assert_shows(&editor, "(not saved)");
+
+    control(&mut editor, 's');
+    assert!(!editor.is_modified());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{
+  "mappings": [
+    { "from": "CAPSLOCK", "to": [] },
+    { "from": ["CAPSLOCK", "Q"], "to": "ESC" },
+    { "from": ["CAPSLOCK", "W"], "to": ["LEFTCTRL", "LEFT"] }
+  ]
+}
+"#);
+    control(&mut editor, 'q');
+    assert!(editor.is_done);
+    assert!(open(Some(&path), Some("super-dvorak")).is_err());
+    assert_eq!(open(Some(&path), None).unwrap().layout().text(), editor.layout().text());
+    std::fs::remove_file(&path).unwrap();
+  }
+
+  #[test]
+  fn clears_and_undoes() {
+    let mut editor = editor(Some("caps-for-movement"));
+    let original = editor.layout().text();
+    press(&mut editor, Key::F(4));
+    control(&mut editor, 'f');
+    type_text(&mut editor, "j");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "CAPSLOCK + J: LEFT");
+    press(&mut editor, Key::Delete);
+    assert_shows(&editor, "CAPSLOCK + J: no mapping");
+    control(&mut editor, 'z');
+    assert_eq!(editor.layout().text(), original);
+    control(&mut editor, 'y');
+    assert_shows(&editor, "CAPSLOCK + J: no mapping");
+    control(&mut editor, 'z');
+    // Emptying the code clears too
+    press(&mut editor, Key::Enter);
+    for _ in 0 .. 4 {
+      press(&mut editor, Key::Backspace);
+    }
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "CAPSLOCK + J: no mapping");
+  }
+
+  #[test]
+  fn opening_and_accepting_a_code_changes_nothing() {
+    for name in crate::default_fancy_layouts::DEFAULT_LAYOUTS.keys() {
+      let mut editor = editor(Some(name));
+      for _ in 0 .. editor.layout().layers().len() {
+        for key in crate::key_codes::get_all_keyboard_key_codes() {
+          editor.view = find_view(key);
+          editor.selected[editor.view] = key;
+          if let Cell::Mapped { .. } = editor.layout().cell(&editor.modifiers, key) {
+            press(&mut editor, Key::Enter);
+            let text = editor.prompt.as_ref().unwrap().text.clone();
+            assert!(text.is_empty() || parse_code(&text, &editor.modifiers).is_ok(), "{}: {}", name, text);
+            press(&mut editor, if text.is_empty() { Key::Esc } else { Key::Enter });
+            assert!(editor.prompt.is_none());
+          }
+        }
+        press(&mut editor, Key::F(4));
+      }
+      assert!(!editor.is_modified());
+    }
+  }
+
+  #[test]
+  fn asks_before_losing_changes() {
+    let mut editor = editor(None);
+    type_text(&mut editor, "x");
+    press(&mut editor, Key::Enter);
+    control(&mut editor, 'q');
+    assert_shows(&editor, "Save before quitting?");
+    press(&mut editor, Key::Esc);
+    assert!(!editor.is_done);
+
+    // Without a file, it asks for a name, and doesn't overwrite anything
+    let path = temp_file("save-as.json");
+    std::fs::write(&path, "mine").unwrap();
+    control(&mut editor, 'q');
+    press(&mut editor, Key::Char('y'));
+    type_text(&mut editor, path.to_str().unwrap());
+    press(&mut editor, Key::Enter);
+    assert!(!editor.is_done);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    type_text(&mut editor, "2");
+    press(&mut editor, Key::Enter);
+    assert!(editor.is_done);
+    let path2 = PathBuf::from(format!("{}2", path.display()));
+    assert_eq!(std::fs::read_to_string(&path2).unwrap(), editor.layout().text());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&path2).unwrap();
+
+    let mut editor = open(None, None).unwrap();
+    type_text(&mut editor, "x");
+    press(&mut editor, Key::Enter);
+    control(&mut editor, 'q');
+    press(&mut editor, Key::Char('n'));
+    assert!(editor.is_done && !editor.has_saved);
+  }
+
+  #[test]
+  fn defines_an_alias_and_uses_it() {
+    let mut editor = editor(None);
+    control(&mut editor, 'f');
+    type_text(&mut editor, "capslock");
+    press(&mut editor, Key::Enter);
+    type_text(&mut editor, "@symbol");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "[ ] @symbol");
+    editor.set_modifiers(vec![Modifier::Alias("@symbol".to_string())]);
+    editor.selected[0] = A;
+    type_text(&mut editor, "=");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "@symbol + A: EQUAL, types =");
+
+    // The alias can't be removed while it is used
+    editor.set_modifiers(vec![]);
+    editor.selected[0] = CAPSLOCK;
+    press(&mut editor, Key::Delete);
+    assert_shows(&editor, "Other mappings still use @symbol");
+    assert_shows(&editor, "CAPSLOCK: @symbol");
+  }
+
+  #[test]
+  fn does_not_hold_the_same_key_twice() {
+    let mut editor = editor(None);
+    editor.toggle_modifier(&Modifier::Alias("@shift".to_string()));
+    editor.accept_modifier("leftshift").unwrap();
+    assert_eq!(editor.modifiers, vec![Modifier::Key(LEFTSHIFT)]);
+    assert!(editor.accept_modifier("@nope").is_err());
+  }
+
+  #[test]
+  fn every_key_can_be_reached() {
+    let mut editor = editor(None);
+    for view in 0 .. 5 {
+      editor.view = view;
+      let keys: Vec<KeyCode> = editor.rows().into_iter().flatten().filter_map(|(k, _)| k).collect();
+      let mut reached = vec![editor.key()];
+      let mut i = 0;
+      while i < reached.len() {
+        for direction in [Key::Left, Key::Right, Key::Up, Key::Down] {
+          editor.selected[view] = reached[i];
+          editor.focus = Focus::Keys;
+          press(&mut editor, direction);
+          if !reached.contains(&editor.key()) {
+            reached.push(editor.key());
+          }
+        }
+        i += 1;
+      }
+      assert!(same_elements(&reached, &keys), "{}", VIEW_NAMES[view]);
+    }
+  }
+
+  #[test]
+  fn keys_outside_the_other_views_can_be_added() {
+    let mut editor = editor(None);
+    for key in ["f13", "f14", "f15", "mute"] {
+      control(&mut editor, 'f');
+      type_text(&mut editor, key);
+      press(&mut editor, Key::Enter);
+      type_text(&mut editor, "a");
+      press(&mut editor, Key::Enter);
+    }
+    assert_shows(&editor, "[Other 4]");
+    assert_shows(&editor, "MUTE: A");
+  }
+
+  #[test]
+  fn text_fits_the_minimum_size() {
+    let mut editor = editor(Some("super-dvorak"));
+    for view in 0 .. VIEW_NAMES.len() {
+      editor.view = view;
+      for focus in [Focus::Keys, Focus::Modifiers, Focus::Views] {
+        editor.focus = focus;
+        // Text that is cut off would be missing here
+        let wide = editor.draw(400, MIN_HEIGHT);
+        let help: String = wide.row(MIN_HEIGHT - 1).iter().map(|(ch, _)| *ch).collect();
+        assert!(help.trim_end().chars().count() <= MIN_WIDTH, "{}", help);
+      }
+    }
+    editor.draw(10, 2);
+    editor.draw(0, 0);
+  }
+}

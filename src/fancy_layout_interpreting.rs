@@ -6,12 +6,19 @@ use crate::key_codes::KeyCode;
 use std::collections::HashMap;
 
 pub fn convert(f: &f::Layout) -> Result<s::Layout, String> {
+  convert_with_sources(f).map(|(layout, _)| layout)
+}
+
+/// Also returns, for each converted mapping, the index in `f.mappings` of the
+/// mapping it comes from.
+pub fn convert_with_sources(f: &f::Layout) -> Result<(s::Layout, Vec<usize>), String> {
   let mut res = Vec::new();
+  let mut sources = Vec::new();
   let mut from_table: HashMap<FromSet, Vec<usize>> = HashMap::new();
   
   let alias_mappings = find_alias_mappings(f);
   
-  for fm in &f.mappings {
+  for (i, fm) in f.mappings.iter().enumerate() {
     let sms = convert_mapping(&alias_mappings, fm)?;
     for sm in sms {
       let from_set = FromSet::new(&sm.from);
@@ -23,16 +30,16 @@ pub fn convert(f: &f::Layout) -> Result<s::Layout, String> {
         }
       };
       res.push(sm);
+      sources.push(i);
     }
   }
   
-  for fm in &f.mappings {
+  for (i, fm) in f.mappings.iter().enumerate() {
     adjust_repeats(&mut res, &from_table, &alias_mappings, fm)?;
+    sources.resize(res.len(), i);
   }
   
-  Ok(s::Layout {
-    mappings: res
-  })
+  Ok((s::Layout { mappings: res }, sources))
 }
 
 fn adjust_repeats<'a>(res: &mut Vec<s::Mapping>, from_table: &HashMap<FromSet, Vec<usize>>, alias_mappings: &'a HashMap<String, Vec<&'a f::AliasMapping>>, fm: &f::Mapping) -> Result<(), String> {

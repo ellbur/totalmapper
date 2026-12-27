@@ -14,6 +14,8 @@ mod remapping_loop;
 mod keyboard_listing;
 mod udev_utils;
 mod layout_drawing;
+mod layout_editing;
+mod layout_editor;
 mod layout_loading;
 mod monitor;
 mod monitor_raw;
@@ -162,6 +164,19 @@ fn main() {
           .long("layer")
           .value_name("MODIFIERS")
           .help("Draw only the layer for these modifiers, e.g. `capslock` or `shift+symbol`. Use `base` for the layer without modifiers.")
+        )
+      )
+      .subcommand(Command::new("edit-layout")
+        .about("Edit a layout in the terminal, by choosing modifiers and filling in a grid of keys")
+        .arg(Arg::new("FILE")
+          .index(1)
+          .value_hint(ValueHint::FilePath)
+          .help("The json file to edit. If it doesn't exist, it is created when you save. If you leave it out, you are asked for a name when you save.")
+        )
+        .arg(Arg::new("default_layout")
+          .long("default-layout")
+          .value_name("NAME")
+          .help("Start a new layout from the builtin layout named NAME. To list the builtin layouts, use `totalmapper list-default-layouts`.")
         )
       )
       .subcommand(Command::new("monitor")
@@ -362,6 +377,14 @@ fn main() {
         use std::io::Write;
         let _ = std::io::stdout().write_all(drawing.as_bytes());
       }
+    }
+  }
+  else if let Some(m) = m.subcommand_matches("edit-layout") {
+    let file = m.get_one::<String>("FILE").map(|s| s.as_str());
+    let default_layout = m.get_one::<String>("default_layout").map(|s| s.as_str());
+    if let Err(msg) = layout_editor::edit_layout(file, default_layout) {
+      println!("{}", msg);
+      std::process::exit(1);
     }
   }
   else if let Some(m) = m.subcommand_matches("monitor") {
