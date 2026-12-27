@@ -61,7 +61,7 @@ pub fn customize_layout(layout: LoadedLayout, customizations: &[Customization]) 
   let mut mappings = vec![];
   for customization in customizations {
     mappings.extend(match customization {
-      Customization::Inline(json) => parse_customization(json, "--customize")?,
+      Customization::Inline(json) => parse_customization(json, "--and-mappings")?,
       Customization::File(path) => {
         let text = convert_io_error(format!("reading {}", path).as_str(), std::fs::read_to_string(path))?;
         parse_customization(&text, path)?
@@ -224,7 +224,7 @@ mod tests {
   #[test]
   fn bad_customizations_are_errors() {
     let error = |json| customize("caps-for-movement", &[json]).err().unwrap();
-    assert!(error("{").contains("parsing --customize"));
+    assert!(error("{").contains("parsing --and-mappings"));
     assert!(error("3").contains("must be a mapping"));
     assert!(error(r#"{ "mappings": 3 }"#).contains("must be an array"));
     assert!(error(r#"{ "from": "NOPE", "to": "A" }"#).contains("NOPE"));
