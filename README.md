@@ -115,19 +115,21 @@ totalmapper remap --layout-file my-layout.json --all-keyboards
 
 ## Customizing a layout
 
-To change a few keys of a builtin layout without copying the whole thing, append your own mappings to it with `--customize`:
+To change a few keys of a builtin layout without copying the whole thing, append your own mappings to it with `--and-mappings`:
 
 ```sh
-totalmapper remap --default-layout caps-for-movement --customize '{"from": ["CAPSLOCK", "Q"], "to": "ESC"}' --all-keyboards
+totalmapper remap --default-layout caps-for-movement --and-mappings '{"from": ["CAPSLOCK", "Q"], "to": "ESC"}' --all-keyboards
 ```
 
-Or put them in a file and use `--customize-file`:
+Or put them in a file and use `--and-layout-file`:
 
 ```sh
-totalmapper remap --default-layout caps-for-movement --customize-file my-changes.json --all-keyboards
+totalmapper remap --default-layout caps-for-movement --and-layout-file my-changes.json --all-keyboards
 ```
 
 Both options take a single mapping, a list of mappings (`[{...}, {...}]`), or a whole layout (`{"mappings": [...]}`), using the syntax described [below](#defining-layouts). You can repeat and combine them. They also work with `--layout-file`, and with the `draw-layout` and `add-systemd-service` commands. `add-systemd-service` saves a copy of the result, so run it again after changing your file.
+
+In version 1.10.0 these options were called `--customize` and `--customize-file`. Those names still work.
 
 Customizations behave exactly as if you had added them to the end of the layout, in the order given:
 

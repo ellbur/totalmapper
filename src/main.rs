@@ -506,19 +506,21 @@ fn find_service_dev_files(m: &ArgMatches, mode: ServiceMode) -> Result<Vec<DevFi
 
 fn customization_args() -> [Arg; 2] {
   [
-    Arg::new("customize")
-      .long("customize")
+    Arg::new("and_mappings")
+      .long("and-mappings")
+      .alias("customize") // The name in 1.10.0
       .value_name("JSON")
       .action(ArgAction::Append)
       .help_heading("LAYOUT SELECTION")
-      .help("Append mappings to the end of the selected layout, e.g. `--customize '{\"from\": \"CAPSLOCK\", \"to\": \"ESC\"}'`. JSON is a mapping, a list of mappings, or a whole layout. Later mappings win over earlier ones. Repeat this option, or combine it with --customize-file, to append more; they are applied in the order given."),
-    Arg::new("customize_file")
-      .long("customize-file")
+      .help("Append mappings to the end of the selected layout, e.g. `--and-mappings '{\"from\": \"CAPSLOCK\", \"to\": \"ESC\"}'`. JSON is a mapping, a list of mappings, or a whole layout. The new mappings replace any in the layout that have the same `from` keys. Repeat this option, or combine it with --and-layout-file, to append more; they are applied in the order given."),
+    Arg::new("and_layout_file")
+      .long("and-layout-file")
+      .alias("customize-file") // The name in 1.10.0
       .value_name("FILE")
       .value_hint(ValueHint::FilePath)
       .action(ArgAction::Append)
       .help_heading("LAYOUT SELECTION")
-      .help("Like --customize, but read the mappings from json file FILE.")
+      .help("Like --and-mappings, but read the mappings from json file FILE.")
   ]
 }
 
@@ -532,8 +534,8 @@ fn find_customizations(m: &ArgMatches) -> Vec<Customization<'_>> {
   };
   
   let mut res: Vec<(usize, Customization)> =
-    with_indices("customize").into_iter().map(|(i, json)| (i, Customization::Inline(json)))
-      .chain(with_indices("customize_file").into_iter().map(|(i, path)| (i, Customization::File(path))))
+    with_indices("and_mappings").into_iter().map(|(i, json)| (i, Customization::Inline(json)))
+      .chain(with_indices("and_layout_file").into_iter().map(|(i, path)| (i, Customization::File(path))))
       .collect();
   res.sort_by_key(|(i, _)| *i);
   res.into_iter().map(|(_, c)| c).collect()
@@ -562,10 +564,20 @@ mod tests {
   #[test]
   fn customizations_keep_command_line_order() {
     let m = Command::new("test").args(customization_args()).get_matches_from([
-      "test", "--customize", "a", "--customize-file", "b", "--customize", "c", "--customize-file=d"
+      "test", "--and-mappings", "a", "--and-layout-file", "b", "--and-mappings", "c", "--and-layout-file=d"
     ]);
     assert_eq!(find_customizations(&m), vec![
       Customization::Inline("a"), Customization::File("b"), Customization::Inline("c"), Customization::File("d")
+    ]);
+  }
+
+  #[test]
+  fn customization_names_from_1_10_0_still_work() {
+    let m = Command::new("test").args(customization_args()).get_matches_from([
+      "test", "--customize-file", "a", "--and-mappings", "b", "--customize", "c"
+    ]);
+    assert_eq!(find_customizations(&m), vec![
+      Customization::File("a"), Customization::Inline("b"), Customization::Inline("c")
     ]);
   }
 }
