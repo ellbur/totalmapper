@@ -157,11 +157,11 @@ Move with the arrow keys. At the top, select the modifiers whose layer you want 
 
 * A character, such as `a`, `A` or `<`
 * The name of a key, such as `left` or `volumeup`
-* Several keys pressed together, such as `ctrl+left`. Modifiers usually come first. <kbd>Tab</kbd> adds another key, and <kbd>←</kbd> and <kbd>→</kbd> let you add one before or after the others.
+* Several keys pressed together, such as `ctrl+left`. Modifiers usually come first. <kbd>Tab</kbd> adds another key, and before you type its name, <kbd>←</kbd> and <kbd>→</kbd> choose where it goes.
 * `none` to make the key do nothing
 * `@` and a name, such as `@symbol`, to make the key a modifier. See [modifier aliases](#modifier-aliases).
 
-While you type, choose from the suggestions with <kbd>↑</kbd> and <kbd>↓</kbd>. <kbd>Enter</kbd> and <kbd>Tab</kbd> take the highlighted one.
+While you type, choose from the suggestions with the arrow keys. <kbd>Enter</kbd> and <kbd>Tab</kbd> take the highlighted one.
 
 <kbd>Delete</kbd> removes the mapping, so that the key does whatever it would do otherwise. <kbd>Ctrl</kbd> + <kbd>F</kbd> finds a key by name. <kbd>Esc</kbd> cancels what you are typing, or quits.
 

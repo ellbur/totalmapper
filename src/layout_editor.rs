@@ -506,8 +506,8 @@ impl Editor {
       Key::Backspace => {
         prompt.text_mut().pop();
       },
-      Key::Down if !suggestions.is_empty() => prompt.choice = (prompt.choice + 1) % suggestions.len(),
-      Key::Up if !suggestions.is_empty() => prompt.choice = (prompt.choice + suggestions.len() - 1) % suggestions.len(),
+      Key::Down | Key::Right if !suggestions.is_empty() => prompt.choice = (prompt.choice + 1) % suggestions.len(),
+      Key::Up | Key::Left if !suggestions.is_empty() => prompt.choice = (prompt.choice + suggestions.len() - 1) % suggestions.len(),
       Key::Left | Key::Right if is_code => {
         let by = if key.code == Key::Left { -1 } else { 1 };
         if self.take_suggestion() {
@@ -1076,9 +1076,12 @@ impl Editor {
     }
     else if let Some(prompt) = &self.prompt {
       match prompt.kind {
-        PromptKind::Code => "Enter OK | Tab Add another key | ↑↓ Choose | ←→ Add before or after | Esc Cancel",
+        PromptKind::Code if prompt.text().is_empty() && prompt.parts.len() > 1 => {
+          "Enter OK | ←→ Add before or after | Backspace Go back | Esc Cancel"
+        },
+        PromptKind::Code => "Enter OK | Tab Add another key | ←→ Choose | Esc Cancel",
         PromptKind::SaveAs { .. } => "Enter Save | Esc Cancel",
-        _ => "Enter OK | ↑↓ Choose | Esc Cancel"
+        _ => "Enter OK | ←→ Choose | Esc Cancel"
       }
     }
     else {
@@ -1356,7 +1359,6 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     assert_shows(&editor, "CAPSLOCK alone now does nothing");
     press(&mut editor, Key::Right);
     type_text(&mut editor, "ctrl+lef");
-    press(&mut editor, Key::Right);
     press(&mut editor, Key::Enter);
     assert_shows(&editor, "Current mapping: pressing CAPSLOCK + W types LEFTCTRL+LEFT");
     assert_shows(&editor, "(not saved)");
@@ -1612,6 +1614,9 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     press(&mut editor, Key::Down);
     press(&mut editor, Key::Down);
     assert_shows(&editor, "= RIGHTSHIFT");
+    press(&mut editor, Key::Left);
+    assert_shows(&editor, "= turns on the modifier @shift");
+    press(&mut editor, Key::Right);
     press(&mut editor, Key::Tab);
     assert_eq!(typed(&editor), "RIGHTSHIFT+");
     // Around the end, and with the selected one always in view
@@ -1655,12 +1660,13 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     assert_eq!(typed(&editor), "+o");
     press(&mut editor, Key::Left);
     assert_eq!(typed(&editor), "+o");
-    type_text(&mut editor, "ctrl");
-    press(&mut editor, Key::Right);
-    assert_eq!(typed(&editor), "LEFTCTRL++o");
     type_text(&mut editor, "alt");
+    press(&mut editor, Key::Tab);
+    assert_eq!(typed(&editor), "LEFTALT++o");
     press(&mut editor, Key::Left);
-    assert_eq!(typed(&editor), "LEFTCTRL++LEFTALT+o");
+    assert_eq!(typed(&editor), "+LEFTALT+o");
+    type_text(&mut editor, "ctrl");
+    press(&mut editor, Key::Tab);
     for _ in 0 .. 3 {
       press(&mut editor, Key::Right);
     }
