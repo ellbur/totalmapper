@@ -303,7 +303,7 @@ fn draw_layer(layer: &Layer) -> String {
         (String::new(), "#".repeat(inner))
       }
       else if let Some(action) = layer.actions.get(key) {
-        let label = label_action(action, inner);
+        let label = label_action(action, inner, "+");
         if label.is_cut {
           notes.push(format!("{}: {}", key_name(key), describe_action(action)));
         }
@@ -383,21 +383,22 @@ pub struct Label {
   pub is_cut: bool
 }
 
-pub fn label_action(action: &Action, width: usize) -> Label {
+/// `separator` goes between keys that are pressed together.
+pub fn label_action(action: &Action, width: usize, separator: &str) -> Label {
   let (modifiers, text) = match action {
     Action::Alias(name) => (String::new(), name.clone()),
     Action::Keys { modifiers, keys } => match (&modifiers[..], &keys[..]) {
       ([], []) => (String::new(), "none".to_string()),
       ([modifier], []) => (String::new(), short_name(modifier, width)),
-      (modifiers, []) => (String::new(), label_modifiers(modifiers, width)),
+      (modifiers, []) => (String::new(), label_modifiers(modifiers, width, separator)),
       (modifiers, [key]) => {
         let (modifiers, ch) = fold_shift(modifiers, *key);
         let text = ch.map(|c| c.to_string()).unwrap_or_else(|| short_name(key, width));
-        (label_modifiers(&modifiers, width), text)
+        (label_modifiers(&modifiers, width, separator), text)
       },
       (modifiers, keys) => {
         let names: Vec<String> = keys.iter().map(|k| fold_shift(&[], *k).1.map(|c| c.to_string()).unwrap_or_else(|| short_name(k, width))).collect();
-        (label_modifiers(modifiers, width), names.join("+"))
+        (label_modifiers(modifiers, width, separator), names.join(separator))
       }
     }
   };
@@ -408,7 +409,7 @@ pub fn label_action(action: &Action, width: usize) -> Label {
   }
 }
 
-fn label_modifiers(modifiers: &[KeyCode], width: usize) -> String {
+fn label_modifiers(modifiers: &[KeyCode], width: usize, separator: &str) -> String {
   match modifiers {
     [] => String::new(),
     [modifier] => short_name(modifier, width),
@@ -420,7 +421,7 @@ fn label_modifiers(modifiers: &[KeyCode], width: usize) -> String {
         LEFTMETA => "M",
         _ => "R"
       }).collect();
-      let separated = letters.join("+");
+      let separated = letters.join(separator);
       if separated.len() <= width { separated } else { letters.concat() }
     }
   }

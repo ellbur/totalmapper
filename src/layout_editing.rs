@@ -267,7 +267,7 @@ impl EditableLayout {
     };
     match &self.entries[entry].mapping {
       Mapping::Alias(alias) => {
-        alias.to.initial.iter().map(key_name).chain(Some(alias.to.terminal.clone())).collect::<Vec<_>>().join("+")
+        alias.to.initial.iter().map(key_name).chain(Some(alias.to.terminal.clone())).collect::<Vec<_>>().join(" ")
       },
       Mapping::Single(single) => format_code(&single.to, modifiers),
       Mapping::Row(row) => match row_letter(row, key) {
@@ -645,7 +645,7 @@ pub fn describe_code(code: &Code) -> String {
     Code::Keys(to) => match to.terminal {
       f::SingleTerminalToKey::Null => "none".to_string(),
       f::SingleTerminalToKey::Physical(key) => {
-        to.initial.iter().map(modifier_name).chain(Some(key_name(&key))).collect::<Vec<_>>().join("+")
+        to.initial.iter().map(modifier_name).chain(Some(key_name(&key))).collect::<Vec<_>>().join(" ")
       }
     }
   }
@@ -658,9 +658,9 @@ pub fn modifier_name(modifier: &Modifier) -> String {
   }
 }
 
-/// Reads a code such as `a`, `<`, `ctrl+left`, `none` or `@symbol`, for a key
-/// pressed with `held`. A letter on its own can be upper case, but `Ctrl+C`
-/// means the same as `ctrl+c`.
+/// Reads a code such as `a`, `<`, `ctrl left`, `none` or `@symbol`, for a key
+/// pressed with `held`. A letter on its own can be upper case, but `Ctrl C`
+/// means the same as `ctrl c`.
 pub fn parse_code(text: &str, held: &[Modifier]) -> Result<Code, String> {
   parse_code_keys(&split_code(text), held)
 }
@@ -752,21 +752,14 @@ fn explain_alias_use(name: &str, held: &[Modifier]) -> String {
   res
 }
 
-/// Splits at each `+`, except one that is itself the last key.
+/// Splits a code into keys, which are separated by spaces. Any other character
+/// would be confused with the key that types it.
 pub fn split_code(text: &str) -> Vec<String> {
-  let (initial, last) = if text == "+" {
-    (None, "+")
+  match text.trim() {
+    // A single space stands for the space bar
+    "" => vec![text.to_string()],
+    text => text.split_whitespace().map(|k| k.to_string()).collect()
   }
-  else if let Some(initial) = text.strip_suffix("++") {
-    (Some(initial), "+")
-  }
-  else {
-    match text.rsplit_once('+') {
-      Some((initial, last)) => (Some(initial), last),
-      None => (None, text)
-    }
-  };
-  initial.into_iter().flat_map(|i| i.split('+')).chain(Some(last)).map(|k| k.to_string()).collect()
 }
 
 pub fn check_alias_name(name: &str) -> Result<(), String> {
@@ -908,7 +901,7 @@ mod tests {
       r#"{ "from": ["@shift", {"row": "A"}], "to": {"letters": "ZOEUIDHTNS@"}, "absorbing": "@shift", "repeat": "Disabled" }"#
     ]);
     // The letters in this row are typed with right alt
-    let changed = set(&layout, &["@shift", "@symbol"], A, "altgr+z");
+    let changed = set(&layout, &["@shift", "@symbol"], A, "altgr z");
     assert_eq!(diff(&layout, &changed).1, vec![
       r#"{ "from": ["@shift", "@symbol", {"row": "A"}], "to": ["RIGHTALT", {"letters": "zoeuidhtns-"}], "absorbing": "@shift", "repeat": "Disabled" }"#
     ]);
@@ -917,7 +910,7 @@ mod tests {
   #[test]
   fn splits_a_row_if_the_code_is_not_a_letter() {
     let layout = load("super-dvorak");
-    let changed = set(&layout, &["@shift"], S, "ctrl+left");
+    let changed = set(&layout, &["@shift"], S, "ctrl left");
     // The other options stay
     assert_eq!(diff(&layout, &changed).1, vec![
       r#"{ "from": ["@shift", {"row": "A"}], "to": {"letters": "A EUIDHTNS@"}, "absorbing": "@shift", "repeat": "Disabled" }"#,
@@ -1037,29 +1030,29 @@ mod tests {
   fn explains_where_an_alias_can_be_used() {
     let error = |text: &str, held: &[&str]| parse_code(text, &mods(held)).unwrap_err();
     let expected = "@shift can only be used as a modifier in a layer selected by @shift. Leave @shift by itself to turn this into a shift key.";
-    assert_eq!(error("@shift+a", &[]), expected);
-    assert_eq!(error("a+@shift", &["CAPSLOCK"]), expected);
-    assert!(error("@alt+a", &[]).ends_with("into an alt key."));
+    assert_eq!(error("@shift a", &[]), expected);
+    assert_eq!(error("a @shift", &["CAPSLOCK"]), expected);
+    assert!(error("@alt a", &[]).ends_with("into an alt key."));
     // By itself, it is not possible here either
-    assert_eq!(error("@shift+a", &["@ctrl"]), "@shift can only be used as a modifier in a layer selected by @shift.");
-    assert_eq!(error("a+@shift", &["@shift"]), "@shift can't come last");
+    assert_eq!(error("@shift a", &["@ctrl"]), "@shift can only be used as a modifier in a layer selected by @shift.");
+    assert_eq!(error("a @shift", &["@shift"]), "@shift can't come last");
   }
 
   #[test]
   fn reads_codes() {
     let read = |text: &str, held: &[&str]| parse_code(text, &mods(held)).map(|c| describe_code(&c));
     for (text, expected) in [
-      ("a", "A"), ("A", "LEFTSHIFT+A"), ("<", "LEFTSHIFT+COMMA"), ("+", "LEFTSHIFT+EQUAL"), (" ", "SPACE"),
-      ("1", "1"), ("@", "LEFTSHIFT+2"), ("ctrl+@", "LEFTCTRL+LEFTSHIFT+2"), ("left", "LEFT"), ("Ctrl+C", "LEFTCTRL+C"), ("ctrl+shift+left", "LEFTCTRL+LEFTSHIFT+LEFT"),
-      ("ctrl++", "LEFTCTRL+LEFTSHIFT+EQUAL"), ("ctrl+shift+:", "LEFTCTRL+LEFTSHIFT+SEMICOLON"), ("shift", "LEFTSHIFT"),
+      ("a", "A"), ("A", "LEFTSHIFT A"), ("<", "LEFTSHIFT COMMA"), ("+", "LEFTSHIFT EQUAL"), (" ", "SPACE"),
+      ("1", "1"), ("@", "LEFTSHIFT 2"), ("ctrl @", "LEFTCTRL LEFTSHIFT 2"), ("left", "LEFT"), ("Ctrl C", "LEFTCTRL C"), ("ctrl shift left", "LEFTCTRL LEFTSHIFT LEFT"),
+      ("ctrl +", "LEFTCTRL LEFTSHIFT EQUAL"), ("ctrl shift :", "LEFTCTRL LEFTSHIFT SEMICOLON"), ("shift", "LEFTSHIFT"),
       ("none", "none"), ("@symbol", "@symbol"), ("f13", "F13")
     ] {
       assert_eq!(read(text, &[]).unwrap(), expected, "{}", text);
     }
-    assert_eq!(read("?", &["@shift"]).unwrap(), "@shift+SLASH");
-    assert_eq!(read("?", &["RIGHTSHIFT"]).unwrap(), "RIGHTSHIFT+SLASH");
-    assert_eq!(read("@shift+tab", &["@shift"]).unwrap(), "@shift+TAB");
-    for text in ["", "ctrl+", "+a", "nope", "é", "@a b", "@shift+a", "a+@b", "a+a"] {
+    assert_eq!(read("?", &["@shift"]).unwrap(), "@shift SLASH");
+    assert_eq!(read("?", &["RIGHTSHIFT"]).unwrap(), "RIGHTSHIFT SLASH");
+    assert_eq!(read("@shift tab", &["@shift"]).unwrap(), "@shift TAB");
+    for text in ["", "ctrl+left", "+ a", "nope", "é", "@a b", "@shift a", "a @b", "a a"] {
       assert!(read(text, &[]).is_err(), "{}", text);
     }
   }

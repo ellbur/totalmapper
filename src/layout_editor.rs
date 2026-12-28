@@ -309,7 +309,7 @@ impl Editor {
   fn combination_name(&self) -> String {
     let mut names: Vec<String> = self.modifiers.iter().map(modifier_name).collect();
     names.push(key_name(&self.key()));
-    names.join(" + ")
+    names.join(" ")
   }
 
   // Input
@@ -493,12 +493,12 @@ impl Editor {
       Key::Esc => self.prompt = None,
       Key::Char('c') if is_control => self.prompt = None,
       Key::Char('u') if is_control => prompt.text_mut().clear(),
-      Key::Char('+') if is_code && !prompt.text().is_empty() => self.add_key(),
+      Key::Char(' ') if is_code && !prompt.text().is_empty() => self.add_key(),
       Key::Char(ch) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
         prompt.text_mut().push(ch);
       },
       Key::Backspace if prompt.text().is_empty() && prompt.current > 0 => {
-        // Continue with the key before the +
+        // Continue with the key before
         prompt.parts.remove(prompt.current);
         prompt.current -= 1;
         prompt.text_mut();
@@ -560,6 +560,9 @@ impl Editor {
         let is_alias = aliases.iter().any(|(name, _)| name == prompt.text());
         prompt.error = match parse_code_keys(&prompt.keys(), &self.modifiers) {
           Err(error) if is_alias => Some(error),
+          _ if prompt.text().contains('+') => {
+            Some(format!("Nothing is named {}. Put a space between keys, not a +.", prompt.text()))
+          },
           _ => Some(format!("Nothing is named {}", prompt.text()))
         };
         false
@@ -803,7 +806,7 @@ impl Editor {
     let layer = if self.modifiers.is_empty() {
       "no modifiers".to_string()
     } else {
-      format!("the following modifiers: {}", self.modifiers.iter().map(modifier_name).collect::<Vec<_>>().join(" + "))
+      format!("the following modifiers: {}", self.modifiers.iter().map(modifier_name).collect::<Vec<_>>().join(" "))
     };
     screen.put(0, y, &format!("You are viewing the layer with {}", layer), BOLD);
     // Besides the list, the grid and the details, 6 lines are always there
@@ -946,7 +949,7 @@ impl Editor {
         Cell::Held => (String::new(), "#".repeat(inner), DIM),
         Cell::Empty => (String::new(), String::new(), PLAIN),
         Cell::Mapped { action, is_inherited, .. } => {
-          let label = label_action(&action, inner);
+          let label = label_action(&action, inner, " ");
           (label.modifiers, label.text, if is_inherited { DIM } else { BOLD })
         }
       };
@@ -956,7 +959,7 @@ impl Editor {
         screen.put(x + 1, y + 2, &format!("{:^1$}", lower, inner), style);
       }
       else {
-        let text = if upper.is_empty() { lower } else { format!("{}+{}", upper, lower) };
+        let text = if upper.is_empty() { lower } else { format!("{} {}", upper, lower) };
         let text: String = text.chars().take(inner).collect();
         screen.put(x + 1, y + 1, &format!("{:^1$}", text, inner), style);
       }
@@ -974,7 +977,7 @@ impl Editor {
           Action::Alias(alias) => text.push_str(&format!("turns on the modifier @{}", alias)),
           Action::Keys { .. } if to.is_empty() => text.push_str("does nothing"),
           Action::Keys { .. } => {
-            let description = to.iter().map(key_name).collect::<Vec<_>>().join("+");
+            let description = to.iter().map(key_name).collect::<Vec<_>>().join(" ");
             text.push_str(&format!("types {}", description));
             let code = self.layout().code_text(&self.modifiers, self.key());
             if code.chars().count() == 1 && code.to_uppercase() != description {
@@ -987,7 +990,7 @@ impl Editor {
         }
         else if !exceptions.is_empty() {
           let names: Vec<String> = exceptions.iter()
-            .map(|c| c.iter().map(key_name).collect::<Vec<_>>().join(" + ")).collect();
+            .map(|c| c.iter().map(key_name).collect::<Vec<_>>().join(" ")).collect();
           text.push_str(&format!(", but not with {}", names.join(" or ")));
         }
         (text, Some(entry))
@@ -1019,9 +1022,12 @@ impl Editor {
       PromptKind::SaveAs { .. } => "Save as: ".to_string()
     };
     let x = screen.put(0, y, &label, BOLD);
-    // The cursor comes after the part being typed
-    let before = prompt.parts[..= prompt.current].join("+");
-    let after: String = prompt.parts[prompt.current + 1 ..].iter().map(|p| format!("+{}", p)).collect();
+    // The cursor comes after the part being typed. If there is nothing yet, a
+    // line shows where the key will go.
+    let mut before: String = prompt.parts[.. prompt.current].iter().map(|p| format!("{} ", p)).collect();
+    before.push_str(prompt.text());
+    let mut after = if prompt.text().is_empty() && prompt.parts.len() > 1 { "____".to_string() } else { String::new() };
+    after.extend(prompt.parts[prompt.current + 1 ..].iter().map(|p| format!(" {}", p)));
     // Show the end of a long text
     let room = screen.width.saturating_sub(x + 1);
     let skip = before.chars().count().saturating_sub(room);
@@ -1034,7 +1040,7 @@ impl Editor {
       (Some(error), _) => error.clone(),
       (None, PromptKind::SaveAs { .. }) => String::new(),
       (None, PromptKind::Code) if keys.is_empty() => {
-        "e.g.  a  A  <  left  ctrl+left  none (does nothing).  Empty: no mapping".to_string()
+        "e.g.  a  A  <  left  ctrl left  none (does nothing).  Empty: no mapping".to_string()
       },
       (None, PromptKind::Code) => match parse_code_keys(&keys, &self.modifiers) {
         Ok(Code::Alias(name)) => format!("= turns on the modifier {}", name),
@@ -1094,7 +1100,7 @@ impl Editor {
         PromptKind::Code if prompt.text().is_empty() && prompt.parts.len() > 1 => {
           "Enter OK | ←→ Add before or after | Backspace Go back | Esc Cancel"
         },
-        PromptKind::Code => "Enter OK | Tab Add another key | ←→ Choose | Esc Cancel",
+        PromptKind::Code => "Enter OK | Space or Tab Add another key | ←→ Choose | Esc Cancel",
         PromptKind::SaveAs { .. } => "Enter Save | Esc Cancel",
         _ => "Enter OK | ←→ Choose | Esc Cancel"
       }
@@ -1341,7 +1347,7 @@ Select region of keyboard to edit (arrows):
 │          │    │    │    │    │    │Ctrl│    │Ctrl│    │    │             │
 │          │    │    │    │    │    │Left│PgDn│Rght│    │    │             │
 └──────────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴─────────────┘
-Current mapping: pressing CAPSLOCK + N types LEFTCTRL+LEFT
+Current mapping: pressing CAPSLOCK N types LEFTCTRL LEFT
   { "from": ["CAPSLOCK", "N"], "to": ["LEFTCTRL", "LEFT"] }
 
 Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
@@ -1373,9 +1379,9 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     press(&mut editor, Key::Enter);
     assert_shows(&editor, "CAPSLOCK alone now does nothing");
     press(&mut editor, Key::Right);
-    type_text(&mut editor, "ctrl+lef");
+    type_text(&mut editor, "ctrl lef");
     press(&mut editor, Key::Enter);
-    assert_shows(&editor, "Current mapping: pressing CAPSLOCK + W types LEFTCTRL+LEFT");
+    assert_shows(&editor, "Current mapping: pressing CAPSLOCK W types LEFTCTRL LEFT");
     assert_shows(&editor, "(not saved)");
 
     control(&mut editor, 's');
@@ -1403,13 +1409,13 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     control(&mut editor, 'f');
     type_text(&mut editor, "j");
     press(&mut editor, Key::Enter);
-    assert_shows(&editor, "pressing CAPSLOCK + J types LEFT");
+    assert_shows(&editor, "pressing CAPSLOCK J types LEFT");
     press(&mut editor, Key::Delete);
-    assert_shows(&editor, "Current mapping: none for CAPSLOCK + J");
+    assert_shows(&editor, "Current mapping: none for CAPSLOCK J");
     control(&mut editor, 'z');
     assert_eq!(editor.layout().text(), original);
     control(&mut editor, 'y');
-    assert_shows(&editor, "Current mapping: none for CAPSLOCK + J");
+    assert_shows(&editor, "Current mapping: none for CAPSLOCK J");
     control(&mut editor, 'z');
     // Emptying the code clears too
     press(&mut editor, Key::Enter);
@@ -1417,7 +1423,7 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
       press(&mut editor, Key::Backspace);
     }
     press(&mut editor, Key::Enter);
-    assert_shows(&editor, "Current mapping: none for CAPSLOCK + J");
+    assert_shows(&editor, "Current mapping: none for CAPSLOCK J");
   }
 
   #[test]
@@ -1431,7 +1437,7 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
           editor.selected[editor.view] = key;
           if let Cell::Mapped { .. } = editor.layout().cell(&editor.modifiers, key) {
             press(&mut editor, Key::Enter);
-            let text = editor.prompt.as_ref().unwrap().parts.join("+");
+            let text = editor.prompt.as_ref().unwrap().parts.join(" ");
             assert!(text.is_empty() || parse_code(&text, &editor.modifiers).is_ok(), "{}: {}", name, text);
             press(&mut editor, if text.is_empty() { Key::Esc } else { Key::Enter });
             assert!(editor.prompt.is_none());
@@ -1490,7 +1496,7 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     editor.selected[0] = A;
     type_text(&mut editor, "=");
     press(&mut editor, Key::Enter);
-    assert_shows(&editor, "pressing @symbol + A types EQUAL (= in US keyboard layout)");
+    assert_shows(&editor, "pressing @symbol A types EQUAL (= in US keyboard layout)");
 
     // The alias can't be removed while it is used
     editor.set_modifiers(vec![]);
@@ -1568,7 +1574,7 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
   }
 
   fn typed(editor: &Editor) -> String {
-    editor.prompt.as_ref().unwrap().parts.join("+")
+    editor.prompt.as_ref().unwrap().parts.join(" ")
   }
 
   fn suggested(editor: &Editor) -> Vec<String> {
@@ -1580,14 +1586,14 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     let mut editor = editor(None);
     type_text(&mut editor, "rightsh");
     press(&mut editor, Key::Tab);
-    assert_eq!(typed(&editor), "RIGHTSHIFT+");
+    assert_eq!(typed(&editor), "RIGHTSHIFT ");
     assert_shows(&editor, "Type another key");
     // Nothing to separate yet
     press(&mut editor, Key::Tab);
-    type_text(&mut editor, "ctrl+left");
+    type_text(&mut editor, "ctrl left");
     press(&mut editor, Key::Enter);
     assert_eq!(editor.layout().entry_text(0), r#"{ "from": "Q", "to": ["RIGHTSHIFT", "LEFTCTRL", "LEFT"] }"#);
-    assert_shows(&editor, "pressing Q types RIGHTSHIFT+LEFTCTRL+LEFT");
+    assert_shows(&editor, "pressing Q types RIGHTSHIFT LEFTCTRL LEFT");
   }
 
   #[test]
@@ -1598,10 +1604,10 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     press(&mut editor, Key::Tab);
     type_text(&mut editor, "shift");
     press(&mut editor, Key::Tab);
-    assert_eq!(typed(&editor), "o+LEFTSHIFT+");
+    assert_eq!(typed(&editor), "o LEFTSHIFT ");
     press(&mut editor, Key::Esc);
 
-    for text in ["nonsense", "@ b"] {
+    for text in ["nonsense", "o+shift"] {
       type_text(&mut editor, text);
       for key in [Key::Tab, Key::Left, Key::Right, Key::Enter] {
         press(&mut editor, key);
@@ -1630,7 +1636,7 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     assert_shows(&editor, explanation);
     assert_shows(&editor, "shift key.");
     press(&mut editor, Key::Esc);
-    type_text(&mut editor, "o+@shift");
+    type_text(&mut editor, "o @shift");
     press(&mut editor, Key::Enter);
     assert_shows(&editor, explanation);
     // By itself, it is accepted
@@ -1652,7 +1658,7 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     assert_shows(&editor, "= turns on the modifier @shift");
     press(&mut editor, Key::Right);
     press(&mut editor, Key::Tab);
-    assert_eq!(typed(&editor), "RIGHTSHIFT+");
+    assert_eq!(typed(&editor), "RIGHTSHIFT ");
     // Around the end, and with the selected one always in view
     type_text(&mut editor, "a");
     press(&mut editor, Key::Up);
@@ -1680,7 +1686,7 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     type_text(&mut editor, "symb");
     assert!(suggested(&editor).is_empty());
     press(&mut editor, Key::Esc);
-    type_text(&mut editor, "shift+left");
+    type_text(&mut editor, "shift left");
     press(&mut editor, Key::Enter);
     assert_shows(&editor, r#""to": ["@shift", "LEFT"]"#);
   }
@@ -1691,20 +1697,20 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     type_text(&mut editor, "o");
     press(&mut editor, Key::Tab);
     press(&mut editor, Key::Left);
-    assert_eq!(typed(&editor), "+o");
+    assert_eq!(typed(&editor), " o");
     press(&mut editor, Key::Left);
-    assert_eq!(typed(&editor), "+o");
+    assert_eq!(typed(&editor), " o");
     type_text(&mut editor, "alt");
     press(&mut editor, Key::Tab);
-    assert_eq!(typed(&editor), "LEFTALT++o");
+    assert_eq!(typed(&editor), "LEFTALT  o");
     press(&mut editor, Key::Left);
-    assert_eq!(typed(&editor), "+LEFTALT+o");
+    assert_eq!(typed(&editor), " LEFTALT o");
     type_text(&mut editor, "ctrl");
     press(&mut editor, Key::Tab);
     for _ in 0 .. 3 {
       press(&mut editor, Key::Right);
     }
-    assert_eq!(typed(&editor), "LEFTCTRL+LEFTALT+o+");
+    assert_eq!(typed(&editor), "LEFTCTRL LEFTALT o ");
     // Goes on with the key before
     press(&mut editor, Key::Backspace);
     press(&mut editor, Key::Backspace);
@@ -1716,17 +1722,17 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
   #[test]
   fn offers_to_put_the_modifiers_first() {
     let mut editor = editor(None);
-    type_text(&mut editor, "o+shift");
-    assert_shows(&editor, "= O+LEFTSHIFT   Swap to put LEFTSHIFT first: F3");
+    type_text(&mut editor, "o shift");
+    assert_shows(&editor, "= O LEFTSHIFT   Swap to put LEFTSHIFT first: F3");
     press(&mut editor, Key::F(3));
-    assert_eq!(typed(&editor), "LEFTSHIFT+o");
+    assert_eq!(typed(&editor), "LEFTSHIFT o");
     assert!(!lines(&editor).join("").contains("Swap"));
     press(&mut editor, Key::Enter);
-    assert_shows(&editor, "pressing Q types LEFTSHIFT+O");
+    assert_shows(&editor, "pressing Q types LEFTSHIFT O");
     // The other order is allowed
-    type_text(&mut editor, "o+shift");
+    type_text(&mut editor, "o shift");
     press(&mut editor, Key::Enter);
-    assert_shows(&editor, "pressing Q types O+LEFTSHIFT");
+    assert_shows(&editor, "pressing Q types O LEFTSHIFT");
   }
 
   #[test]
@@ -1771,5 +1777,37 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
       let rows = screen.iter().filter(|l| l.starts_with(&['┌', '├'][..])).count();
       assert_eq!(rows, editor.rows().len(), "{}", screen.join("\n"));
     }
+  }
+
+  #[test]
+  fn plus_is_just_a_character() {
+    let mut editor = editor(None);
+    type_text(&mut editor, "+");
+    assert_shows(&editor, "= LEFTSHIFT EQUAL");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "(+ in US keyboard layout)");
+    type_text(&mut editor, "ctrl +");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "pressing Q types LEFTCTRL LEFTSHIFT EQUAL");
+    type_text(&mut editor, "ctrl+left");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "Put a space between keys");
+  }
+
+  #[test]
+  fn the_space_bar_separates_keys_or_types_a_space() {
+    let mut editor = editor(None);
+    type_text(&mut editor, "ctrl ");
+    assert_shows(&editor, "Q: LEFTCTRL ____");
+    press(&mut editor, Key::Left);
+    assert_shows(&editor, "Q: ____ LEFTCTRL");
+    press(&mut editor, Key::Esc);
+    // An extra space does no harm
+    type_text(&mut editor, "ctrl  left");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "types LEFTCTRL LEFT");
+    type_text(&mut editor, " ");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "types SPACE");
   }
 }

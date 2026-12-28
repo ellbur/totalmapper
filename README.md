@@ -147,7 +147,7 @@ Select region of keyboard to edit (arrows):
 │          │    │    │    │    │    │Ctrl│    │Ctrl│    │    │             │
 │          │    │    │    │    │    │Left│PgDn│Rght│    │    │             │
 └──────────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴─────────────┘
-Current mapping: pressing CAPSLOCK + N types LEFTCTRL+LEFT
+Current mapping: pressing CAPSLOCK N types LEFTCTRL LEFT
   { "from": ["CAPSLOCK", "N"], "to": ["LEFTCTRL", "LEFT"] }
 
 Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit
@@ -157,7 +157,7 @@ Move with the arrow keys. At the top, select the modifiers whose layer you want 
 
 * A character, such as `a`, `A` or `<`
 * The name of a key, such as `left` or `volumeup`
-* Several keys pressed together, such as `ctrl+left`. Modifiers usually come first. <kbd>Tab</kbd> adds another key, and before you type its name, <kbd>←</kbd> and <kbd>→</kbd> choose where it goes.
+* Several keys pressed together, with a space between them, such as `ctrl left`. Modifiers usually come first. <kbd>Tab</kbd> also adds another key, and before you type its name, <kbd>←</kbd> and <kbd>→</kbd> choose where it goes.
 * `none` to make the key do nothing
 * `@` and a name, such as `@symbol`, to make the key a modifier. See [modifier aliases](#modifier-aliases).
 
