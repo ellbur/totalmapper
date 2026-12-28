@@ -113,6 +113,60 @@ Define your own layout (see below) and remap your keyboard with:
 totalmapper remap --layout-file my-layout.json --all-keyboards
 ```
 
+## Editing a layout in the terminal
+
+Instead of writing JSON by hand, you can fill in a grid of keys. To start from a builtin layout and save to a new file:
+
+```sh
+totalmapper edit-layout my-layout.json --default-layout caps-for-movement
+```
+
+Leave out `--default-layout` to start with an empty layout, or to edit a file that already exists.
+
+```
+ my-layout.json
+You are viewing the layer with the following modifiers: CAPSLOCK
+
+  [ ] @shift  [ ] @ctrl  [ ] LEFTALT  [ ] RIGHTALT  [ ] LEFTMETA  [x] CAPSLOCK
+  [ ] TAB  other...
+Select and deselect modifiers above to view a different layer (arrows, Space)
+
+Select region of keyboard to edit (arrows):
+ [Letters]  F keys   Navigation   Numpad   Space row   Other
+
+┌`───┬1───┬2───┬3───┬4───┬5───┬6───┬7───┬8───┬9───┬0───┬-───┬=───┬Backspace┐
+│    │    │    │    │    │    │    │    │    │    │    │    │    │         │
+│    │    │    │    │    │    │    │    │    │    │    │    │    │         │
+├Tab─┴──┬Q┴──┬W┴──┬E┴──┬R┴──┬T┴──┬Y┴──┬U┴──┬I┴──┬O┴──┬P┴──┬[┴──┬]┴──┬\─────┤
+│       │    │    │    │    │    │    │    │    │    │    │    │    │      │
+│       │    │    │    │    │    │    │PgUp│ Up │    │    │    │    │      │
+├CapsLock┬A──┴┬S──┴┬D──┴┬F──┴┬G──┴┬H──┴┬J──┴┬K──┴┬L──┴┬;──┴┬'──┴┬Enter─────┤
+│        │    │    │    │    │    │    │    │    │    │    │    │          │
+│########│    │    │    │    │    │Home│Left│Down│Rght│End │    │          │
+├Shift───┴─┬Z─┴─┬X─┴─┬C─┴─┬V─┴─┬B─┴─┬N─┴─┬M─┴─┬,─┴─┬.─┴─┬/─┴─┬Shift────────┤
+│          │    │    │    │    │    │Ctrl│    │Ctrl│    │    │             │
+│          │    │    │    │    │    │Left│PgDn│Rght│    │    │             │
+└──────────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴─────────────┘
+Current mapping: pressing CAPSLOCK N types LEFTCTRL LEFT
+  { "from": ["CAPSLOCK", "N"], "to": ["LEFTCTRL", "LEFT"] }
+
+Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit
+```
+
+Move with the arrow keys. At the top, select the modifiers whose layer you want to see, and below that the part of the keyboard, such as the F keys or the numpad. Then move to a key and type its code:
+
+* A character, such as `a`, `A` or `<`
+* The name of a key, such as `left` or `volumeup`
+* Several keys pressed together, with a space between them, such as `ctrl left`. Modifiers usually come first. <kbd>Tab</kbd> also adds another key, and before you type its name, <kbd>←</kbd> and <kbd>→</kbd> choose where it goes.
+* `none` to make the key do nothing
+* `@` and a name, such as `@symbol`, to make the key a modifier. See [modifier aliases](#modifier-aliases).
+
+While you type, choose from the suggestions with the arrow keys. <kbd>Enter</kbd> and <kbd>Tab</kbd> take the highlighted one.
+
+<kbd>Delete</kbd> removes the mapping, so that the key does whatever it would do otherwise. <kbd>Ctrl</kbd> + <kbd>F</kbd> finds a key by name. <kbd>Esc</kbd> cancels what you are typing, or quits.
+
+Mappings that you don't change stay in the file exactly as they were written. The editor can't change options such as `repeat` and `absorbing`, but it keeps them when you change a code. If you installed the systemd service, run `add-systemd-service` again after changing the file.
+
 ## Customizing a layout
 
 To change a few keys of a builtin layout without copying the whole thing, append your own mappings to it with `--and-mappings`:

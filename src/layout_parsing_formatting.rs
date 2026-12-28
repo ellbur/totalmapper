@@ -70,7 +70,7 @@ fn just_mods(m: &Modifier) -> Option<String> {
   }
 }
 
-fn mapping_all_used_aliases(m: &Mapping) -> Vec<String> {
+pub fn mapping_all_used_aliases(m: &Mapping) -> Vec<String> {
   let none = vec![];
   match m {
     Mapping::Alias(_) => vec![],
@@ -542,7 +542,7 @@ fn parse_key_code_j(v: &Value) -> Result<KeyCode, String> {
   }
 }
 
-fn parse_key_code(text: &str) -> Result<KeyCode, String> {
+pub fn parse_key_code(text: &str) -> Result<KeyCode, String> {
   if text.starts_with("@") {
     Err(format!("A real key was expected, but alias modifier {} was found", text))
   }
@@ -824,7 +824,7 @@ pub fn format_layout_as_json(layout: &Layout) -> Value {
   j::Object(keys)
 }
 
-fn format_mapping(mapping: &Mapping) -> Value {
+pub fn format_mapping(mapping: &Mapping) -> Value {
   match mapping {
     Mapping::Single(single) => format_single_mapping(single),
     Mapping::Alias(alias) => format_alias_mapping(alias),
