@@ -34,6 +34,11 @@ type Row = Vec<(Option<KeyCode>, usize)>;
 const VIEW_NAMES: [&str; 6] = ["Letters", "F keys", "Navigation", "Numpad", "Space row", "Other"];
 const OTHER_VIEW: usize = 5;
 
+/// Linux has several keys with "menu" in the name, and the one on most
+/// keyboards is not among them.
+const MENU_NOTE: &str = "The typical menu key is called COMPOSE";
+const MISLEADING_MENU_KEYS: [KeyCode; 2] = [MENU, CONTEXT_MENU];
+
 lazy_static! {
   static ref VIEWS: [Vec<Row>; 5] = {
     let from_drawing = |rows: &[Vec<(KeyCode, usize)>]| -> Vec<Row> {
@@ -653,6 +658,9 @@ impl Editor {
     if let (Code::Alias(name), true) = (&code, self.message.is_empty()) {
       self.message = format!("{} is now one of the modifiers above.", name);
     }
+    if has_misleading_menu_key(keys) && self.message.is_empty() {
+      self.message = format!("{}, if that is the one you want.", MENU_NOTE);
+    }
     Ok(())
   }
 
@@ -765,7 +773,9 @@ impl Editor {
     for key in crate::key_codes::get_all_keyboard_key_codes() {
       let name = key_name(&key);
       let is_common = find_view(key) != OTHER_VIEW;
-      let has_other_name = OTHER_NAMES.iter().any(|(other, k)| *k == key && other.to_uppercase().starts_with(&part));
+      // Not one of the other names, because MENU is a different key
+      let is_menu = key == COMPOSE && "MENU".starts_with(&part);
+      let has_other_name = is_menu || OTHER_NAMES.iter().any(|(other, k)| *k == key && other.to_uppercase().starts_with(&part));
       let rank = if name == part {
         // The character is already there
         if is_char { continue; }
@@ -1054,8 +1064,13 @@ impl Editor {
     for (i, line) in hint_lines.iter().take(2).enumerate() {
       x = screen.put(2, y + 1 + i, line, if prompt.error.is_some() { BOLD } else { PLAIN });
     }
-    if let (None, Some((modifier, _))) = (&prompt.error, self.swapped_keys()) {
-      screen.put(x + 3, y + 1, &format!("Swap to put {} first: F3", modifier), BOLD);
+    if prompt.error.is_none() {
+      if let Some((modifier, _)) = self.swapped_keys() {
+        screen.put(x + 3, y + 1, &format!("Swap to put {} first: F3", modifier), BOLD);
+      }
+      else if has_misleading_menu_key(&keys) {
+        screen.put(x + 3, y + 1, MENU_NOTE, BOLD);
+      }
     }
 
     if hint_lines.len() > 1 {
@@ -1116,6 +1131,10 @@ impl Editor {
     let style = if self.is_quitting || !self.message.is_empty() { BOLD } else { DIM };
     screen.put(0, y, bar, style);
   }
+}
+
+fn has_misleading_menu_key(keys: &[String]) -> bool {
+  MISLEADING_MENU_KEYS.iter().any(|menu| keys.contains(&key_name(menu)))
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -1809,5 +1828,29 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     type_text(&mut editor, " ");
     press(&mut editor, Key::Enter);
     assert_shows(&editor, "types SPACE");
+  }
+
+  #[test]
+  fn points_out_the_typical_menu_key() {
+    let mut editor = editor(None);
+    for name in ["menu", "context_menu"] {
+      type_text(&mut editor, name);
+      assert_shows(&editor, &format!("= {}   {}", name.to_uppercase(), MENU_NOTE));
+      press(&mut editor, Key::Enter);
+      assert_shows(&editor, &format!("types {}", name.to_uppercase()));
+      assert_shows(&editor, MENU_NOTE);
+    }
+    type_text(&mut editor, "menu");
+    assert_eq!(suggested(&editor)[.. 2], ["MENU", "COMPOSE"]);
+    press(&mut editor, Key::Right);
+    assert!(!lines(&editor).join("").contains(MENU_NOTE));
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "types COMPOSE");
+    assert!(!lines(&editor).join("").contains(MENU_NOTE));
+
+    // Also when looking for a key
+    control(&mut editor, 'f');
+    type_text(&mut editor, "menu");
+    assert_shows(&editor, MENU_NOTE);
   }
 }
