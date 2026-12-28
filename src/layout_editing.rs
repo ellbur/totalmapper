@@ -50,7 +50,10 @@ pub enum Cell {
   /// No mapping for exactly this combination
   Empty,
   Mapped {
+    /// For a short label. Doesn't tell apart left and right modifiers
     action: Action,
+    /// The exact keys, in order
+    to: Vec<KeyCode>,
     /// The mapping is written for other modifiers that amount to the same
     /// keys, e.g. for `@shift` when looking at `LEFTSHIFT`
     is_inherited: bool,
@@ -204,6 +207,8 @@ impl EditableLayout {
       (_, None) => describe_keys(&[])
     };
 
+    let to = |winner: Option<usize>| winner.map_or(vec![], |i| self.layout.mappings[i].to.clone());
+
     match self.find_main_entry(modifiers, key) {
       Some(entry) => {
         let own = self.sources.iter().enumerate().position(|(i, source)| {
@@ -217,7 +222,8 @@ impl EditableLayout {
           .collect();
         // A mapping that only sets `repeat` has nothing of its own if it
         // applies to a mapping written for other modifiers
-        Cell::Mapped { action: action(entry, own.or(winners.first().copied().flatten())), is_inherited: false, exceptions, entry }
+        let shown = own.or(winners.first().copied().flatten());
+        Cell::Mapped { action: action(entry, shown), to: to(shown), is_inherited: false, exceptions, entry }
       },
       None => match winners.iter().flatten().next() {
         Some(winner) => {
@@ -226,7 +232,7 @@ impl EditableLayout {
             .filter(|(_, w)| w.map(|w| self.sources[w]) != Some(entry))
             .map(|(c, _)| c.clone())
             .collect();
-          Cell::Mapped { action: action(entry, Some(*winner)), is_inherited: true, exceptions, entry }
+          Cell::Mapped { action: action(entry, Some(*winner)), to: to(Some(*winner)), is_inherited: true, exceptions, entry }
         },
         None => Cell::Empty
       }

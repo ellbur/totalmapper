@@ -125,9 +125,12 @@ Leave out `--default-layout` to start with an empty layout, or to edit a file th
 
 ```
  my-layout.json
-Modifiers: [ ] @shift  [ ] @ctrl  [ ] LEFTALT  [ ] RIGHTALT  [ ] LEFTMETA
-           [x] CAPSLOCK  [ ] TAB  other...
-Keys:      [Letters 10] F keys  Navigation  Numpad  Space row  Other
+You are viewing the layer with the following modifiers: CAPSLOCK
+  [ ] @shift  [ ] @ctrl  [ ] LEFTALT  [ ] RIGHTALT  [ ] LEFTMETA  [x] CAPSLOCK
+  [ ] TAB  other...
+Select and deselect modifiers above to view a different layer (arrows, Space)
+Select region of keyboard to edit (arrows):
+ [Letters]  F keys   Navigation   Numpad   Space row   Other
 ┌`───┬1───┬2───┬3───┬4───┬5───┬6───┬7───┬8───┬9───┬0───┬-───┬=───┬Backspace┐
 │    │    │    │    │    │    │    │    │    │    │    │    │    │         │
 │    │    │    │    │    │    │    │    │    │    │    │    │    │         │
@@ -141,16 +144,21 @@ Keys:      [Letters 10] F keys  Navigation  Numpad  Space row  Other
 │          │    │    │    │    │    │Ctrl│    │Ctrl│    │    │             │
 │          │    │    │    │    │    │Left│PgDn│Rght│    │    │             │
 └──────────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴─────────────┘
+Current mapping: pressing CAPSLOCK + N types LEFTCTRL+LEFT
+  { "from": ["CAPSLOCK", "N"], "to": ["LEFTCTRL", "LEFT"] }
+
+Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit
 ```
 
-Turn on the modifiers at the top (<kbd>F2</kbd>), then move to a key with the arrows and type its code:
+Move with the arrow keys. At the top, select the modifiers whose layer you want to see, and below that the part of the keyboard, such as the F keys or the numpad. Then move to a key and type its code:
 
 * A character, such as `a`, `A` or `<`
-* The name of a key, such as `left` or `volumeup`, with or without modifiers, such as `ctrl+left`
+* The name of a key, such as `left` or `volumeup`
+* Several keys pressed together, such as `ctrl+left`. <kbd>Tab</kbd> adds the `+`.
 * `none` to make the key do nothing
 * `@` and a name, such as `@symbol`, to make the key a modifier. See [modifier aliases](#modifier-aliases).
 
-<kbd>Delete</kbd> removes the mapping, so that the key does whatever it would do otherwise. <kbd>F3</kbd> switches to other keys, such as the F keys or the numpad, and <kbd>F4</kbd> to the next combination of modifiers that the layout uses. The bottom line shows the other shortcuts.
+<kbd>Delete</kbd> removes the mapping, so that the key does whatever it would do otherwise. <kbd>Ctrl</kbd> + <kbd>F</kbd> finds a key by name. <kbd>Esc</kbd> cancels what you are typing, or quits.
 
 Mappings that you don't change stay in the file exactly as they were written. The editor can't change options such as `repeat` and `absorbing`, but it keeps them when you change a code. If you installed the systemd service, run `add-systemd-service` again after changing the file.
 
