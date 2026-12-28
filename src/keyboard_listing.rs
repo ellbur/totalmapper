@@ -6,54 +6,94 @@ use std::io::{self, BufRead};
 use std::num::ParseIntError;
 use std::path::{Path, PathBuf};
 use std::collections::HashSet;
+use crate::dev_input_rw::OUTPUT_DEVICE_NAME;
 use crate::key_codes::KeyCode;
 
 pub fn list_keyboards_to_stdout(verbose: bool) -> io::Result<()> {
-  let (keyboards, excluded) = list_keyboards_and_excluded(verbose)?;
-
-  let printed_any_keyboard = !keyboards.is_empty();
-  for p in keyboards {
-    println!("{}: {}", p.name, p.dev_path.to_string_lossy());
-  }
-
-  if !excluded.is_empty() {
-    if printed_any_keyboard {
-      println!();
-    }
-    println!("Excluded keyboard-like devices:");
-    for d in excluded {
-      println!("  {}: {}", d.name, d.reason);
-    }
-  }
-
+  print!("{}", describe_survey(&survey_input_devices(verbose)?));
   Ok(())
 }
 
-struct ExtractedProcBusKeyboard {
-  sysfs_path: String,
-  name: String
+fn describe_survey(survey: &InputDeviceSurvey) -> String {
+  let (virtual_keyboards, keyboards): (Vec<_>, Vec<_>) = survey.keyboards.iter().partition(|k| k.is_virtual);
+  let mut sections = Vec::new();
+
+  if !keyboards.is_empty() {
+    sections.push(keyboards.iter()
+      .map(|k| format!("{}: {}\n", k.name, k.dev_path.to_string_lossy()))
+      .collect::<String>());
+  }
+
+  if !virtual_keyboards.is_empty() {
+    let mut section = "Virtual keyboards (created by software):\n".to_string();
+    for k in virtual_keyboards {
+      section.push_str(&format!("  {}: {}\n", k.name, k.dev_path.to_string_lossy()));
+    }
+    section.push_str(
+      "Virtual keyboards are not remapped, and are not included in the udev rule, unless you add them with \
+       --dev-file, --include-virtual-by-pattern or --include-all-virtual.\n");
+    sections.push(section);
+  }
+
+  if !survey.excluded.is_empty() {
+    let mut section = "Excluded keyboard-like devices:\n".to_string();
+    for d in &survey.excluded {
+      section.push_str(&format!("  {}: {} ({})\n", d.name, d.dev_path.to_string_lossy(), d.reason));
+    }
+    section.push_str("To remap one of these anyway, use --dev-file.\n");
+    sections.push(section);
+  }
+
+  sections.join("\n")
 }
 
-pub struct ExcludedKeyboardLikeDevice {
-  pub name: String,
-  pub reason: String,
-}
+const VIRTUAL_SYSFS_PREFIX: &str = "/devices/virtual/input/";
 
 struct ExtractedProcBusInputDevice {
   sysfs_path: String,
   name: String,
-  is_keyboard: bool
+  is_keyboard: bool,
+  is_own_device: bool,
+  /// Why it is not a keyboard, if it is similar enough to one to be worth
+  /// telling the user about.
+  exclusion_reason: Option<&'static str>,
 }
 
 pub struct ExtractedKeyboard {
   pub dev_path: PathBuf,
-  pub name: String
+  pub name: String,
+  pub is_virtual: bool,
+}
+
+pub struct ExcludedKeyboardLikeDevice {
+  pub dev_path: PathBuf,
+  pub name: String,
+  pub is_virtual: bool,
+  pub reason: String,
 }
 
 pub struct ExtractedInputDevice {
   pub dev_path: PathBuf,
   pub name: String,
-  pub is_keyboard: bool
+  pub is_keyboard: bool,
+  pub is_virtual: bool,
+  pub is_own_device: bool,
+}
+
+/// The input devices connected now. Leaves out totalmapper's own.
+pub struct InputDeviceSurvey {
+  pub keyboards: Vec<ExtractedKeyboard>,
+  pub excluded: Vec<ExcludedKeyboardLikeDevice>,
+  pub connected_names: HashSet<String>,
+}
+
+/// Whether the device was made by a program, through uinput.
+fn is_virtual_device(sysfs_path: &str) -> bool {
+  sysfs_path.starts_with(VIRTUAL_SYSFS_PREFIX)
+}
+
+pub fn is_totalmapper_device(name: &str, sysfs_path: &str) -> bool {
+  is_virtual_device(sysfs_path) && name == OUTPUT_DEVICE_NAME
 }
 
 fn parse_mask_hex(hex: &str) -> Result<HashSet<i32>, ParseIntError> {
@@ -131,39 +171,60 @@ fn describe_signature_keys(key_set: &HashSet<i32>) -> String {
   if present.is_empty() { "none".to_string() } else { present.join(" ") }
 }
 
-fn extract_keyboards_from_proc_bus_input_devices(proc_bus_input_devices: &str, verbose: bool) -> (Vec<ExtractedProcBusKeyboard>, Vec<ExcludedKeyboardLikeDevice>) {
+fn extract_proc_bus_input_devices(
+  proc_bus_input_devices: &str,
+  verbose: bool,
+) -> Vec<ExtractedProcBusInputDevice> {
   let mut res = Vec::new();
-  let mut excluded = Vec::new();
   let lines = proc_bus_input_devices.split('\n');
 
-  let mut working_sysfs_path = Box::new(None);
-  let mut working_name = Box::new(None);
-  let mut working_ev_mask = Box::new(None);
-  let mut working_id_line: Box<Option<String>> = Box::new(None);
+  let mut working_sysfs_path: Option<String> = None;
+  let mut working_name: Option<String> = None;
+  let mut working_ev_mask: Option<String> = None;
+  let mut working_id_line: Option<String> = None;
 
   for line in lines {
     if line.starts_with("I:") {
-      *working_sysfs_path = None;
-      *working_name = None;
-      *working_ev_mask = None;
-      *working_id_line = Some(line[2..].trim().to_string());
+      working_sysfs_path = None;
+      working_name = None;
+      working_ev_mask = None;
+      working_id_line = Some(line[2..].trim().to_string());
     }
     else if line.starts_with("S: Sysfs=") {
-      let new_sysfs_path = line[9..].to_string();
-      *working_sysfs_path = Some(new_sysfs_path);
+      working_sysfs_path = Some(line[9..].to_string());
     }
     else if line.starts_with("N: Name=\"") {
-      let mut name = line[9..].to_string();
-      name = name.trim_end().to_string();
+      let mut name = line[9..].trim_end().to_string();
       if name.ends_with('"') {
-        name = name[..name.len()-1].to_string();
+        name.pop();
       }
-      *working_name = Some(name);
+      working_name = Some(name);
     }
     else if line.starts_with("B: EV=") {
-      *working_ev_mask = Some(line[6..].to_string());
+      working_ev_mask = Some(line[6..].to_string());
     }
     else if line.starts_with("B: KEY=") {
+      let name = working_name.clone().unwrap_or_default();
+      let Some(sysfs_path) = working_sysfs_path.clone() else {
+        continue;
+      };
+
+      // Always exclude totalmapper's own uinput output devices so allowing
+      // virtual keyboards can never cause a feedback loop.
+      if is_totalmapper_device(&name, &sysfs_path) {
+        if verbose {
+          println!("Skipping {}'s own virtual output device ({})\n", OUTPUT_DEVICE_NAME, sysfs_path);
+        }
+        res.push(ExtractedProcBusInputDevice {
+          sysfs_path,
+          name,
+          is_keyboard: false,
+          is_own_device: true,
+          exclusion_reason: None,
+        });
+        continue;
+      }
+
       let mut num_keys = 0;
       for c in line[7..].chars() {
         num_keys += match c {
@@ -174,17 +235,14 @@ fn extract_keyboards_from_proc_bus_input_devices(proc_bus_input_devices: &str, v
           _ => 0
         }
       }
-      
-      let key_set = parse_mask_hex(&line[7..]).unwrap_or(HashSet::new());
-      
-      let ev_set = match &*working_ev_mask {
-        None => HashSet::new(),
-        Some(mask_hex) => {
-          parse_mask_hex(mask_hex.as_str()).unwrap_or(HashSet::new())
-        }
-      };
-      
-      let num_normal_keys = 
+
+      let key_set = parse_mask_hex(&line[7..]).unwrap_or_default();
+      let ev_set = working_ev_mask
+        .as_deref()
+        .and_then(|mask_hex| parse_mask_hex(mask_hex).ok())
+        .unwrap_or_default();
+
+      let num_normal_keys =
           (key_set.contains(&(KeyCode::A as i32)) as i32)
         + (key_set.contains(&(KeyCode::B as i32)) as i32)
         + (key_set.contains(&(KeyCode::C as i32)) as i32)
@@ -196,28 +254,23 @@ fn extract_keyboards_from_proc_bus_input_devices(proc_bus_input_devices: &str, v
         + (key_set.contains(&(KeyCode::ESC as i32)) as i32)
         + (key_set.contains(&(KeyCode::PAUSE as i32)) as i32)
         ;
-      
-      let name = match &*working_name {
-        None => "".to_string(),
-        Some(name) => name.clone()
-      };
-      
+
       let has_scroll_down = key_set.contains(&(KeyCode::SCROLLDOWN as i32));
       let lacks_leds = !ev_set.contains(&0x11);
       let has_mouse_in_name = name.contains("Mouse");
       let is_cros_ec = name == "cros_ec";
-      
+
       let mousey = (has_scroll_down as i32) + (lacks_leds as i32) + (has_mouse_in_name as i32) >= 2;
-      
+
       let has_keyboard_in_name = name.to_lowercase().contains("keyboard");
       let is_sec_key = is_security_key(&name);
 
       if verbose {
         println!("Testing if {} is keyboard-like", name);
-        if let Some(id) = &*working_id_line {
+        if let Some(id) = &working_id_line {
           println!("  I: {}", id);
         }
-        println!("  EV mask: {} ({})", working_ev_mask.as_ref().clone().unwrap_or_default(), describe_ev_bits(&ev_set));
+        println!("  EV mask: {} ({})", working_ev_mask.clone().unwrap_or_default(), describe_ev_bits(&ev_set));
         println!("  KEY mask total keys: {}, normal keys: {}", num_keys, num_normal_keys);
         println!("  Signature keys present: {}", describe_signature_keys(&key_set));
         println!("  has_keyboard_in_name={}, is_cros_ec={}, is_security_key={}", has_keyboard_in_name, is_cros_ec, is_sec_key);
@@ -228,15 +281,8 @@ fn extract_keyboards_from_proc_bus_input_devices(proc_bus_input_devices: &str, v
       // Heuristic for what is a keyboard
       let is_keyboard = num_keys >= 20 && num_normal_keys >= 3 && (has_keyboard_in_name || !mousey) && !is_cros_ec && !is_sec_key;
 
-      if is_keyboard {
-        if let Some(p) = &*working_sysfs_path {
-          res.push(ExtractedProcBusKeyboard {
-            sysfs_path: p.to_string(),
-            name: name.clone(),
-          });
-        }
-      }
-      else {
+      let mut exclusion_reason = None;
+      if !is_keyboard {
         // Reasons listed most-specific first so the message a user sees is the
         // most informative one if several checks would fail.
         let reason: Option<&'static str> =
@@ -252,12 +298,7 @@ fn extract_keyboards_from_proc_bus_input_devices(proc_bus_input_devices: &str, v
         // list; only things that could plausibly be confused for a keyboard.
         let is_keyboard_like = has_keyboard_in_name || is_sec_key || num_normal_keys >= 1;
         if is_keyboard_like {
-          if let Some(reason) = reason {
-            excluded.push(ExcludedKeyboardLikeDevice {
-              name: name.clone(),
-              reason: reason.to_string(),
-            });
-          }
+          exclusion_reason = reason;
         }
 
         if verbose {
@@ -271,186 +312,90 @@ fn extract_keyboards_from_proc_bus_input_devices(proc_bus_input_devices: &str, v
       if verbose {
         println!("");
       }
+
+      res.push(ExtractedProcBusInputDevice {
+        sysfs_path,
+        name,
+        is_keyboard,
+        is_own_device: false,
+        exclusion_reason,
+      });
     }
   }
 
-  (res, excluded)
-}
-
-fn extract_input_devices_from_proc_bus_input_devices(proc_bus_input_devices: &str) -> Vec<ExtractedProcBusInputDevice> {
-  let mut res = Vec::new();
-  let lines = proc_bus_input_devices.split('\n');
-  
-  let mut working_sysfs_path = Box::new(None);
-  let mut working_name = Box::new(None);
-  let mut working_ev_mask = Box::new(None);
-  
-  for line in lines {
-    if line.starts_with("I:") {
-      *working_sysfs_path = None;
-      *working_name = None;
-      *working_ev_mask = None;
-    }
-    else if line.starts_with("S: Sysfs=") {
-      let new_sysfs_path = line[9..].to_string();
-      *working_sysfs_path = Some(new_sysfs_path);
-    }
-    else if line.starts_with("N: Name=\"") {
-      let mut name = line[9..].to_string();
-      name = name.trim_end().to_string();
-      if name.ends_with('"') {
-        name = name[..name.len()-1].to_string();
-      }
-      *working_name = Some(name);
-    }
-    else if line.starts_with("B: EV=") {
-      *working_ev_mask = Some(line[6..].to_string());
-    }
-    else if line.starts_with("B: KEY=") {
-      let mut num_keys = 0;
-      for c in line[7..].chars() {
-        num_keys += match c {
-          '0' => 0, '1' => 1, '2' => 1, '3' => 2,
-          '4' => 1, '5' => 2, '6' => 2, '7' => 3,
-          '8' => 1, '9' => 2, 'a' => 2, 'b' => 3,
-          'c' => 2, 'd' => 3, 'e' => 3, 'f' => 4,
-          _ => 0
-        }
-      }
-      
-      let key_set = parse_mask_hex(&line[7..]).unwrap_or(HashSet::new());
-      
-      let ev_set = match &*working_ev_mask {
-        None => HashSet::new(),
-        Some(mask_hex) => {
-          parse_mask_hex(mask_hex.as_str()).unwrap_or(HashSet::new())
-        }
-      };
-      
-      let num_normal_keys = 
-          (key_set.contains(&(KeyCode::A as i32)) as i32)
-        + (key_set.contains(&(KeyCode::B as i32)) as i32)
-        + (key_set.contains(&(KeyCode::C as i32)) as i32)
-        + (key_set.contains(&(KeyCode::SPACE as i32)) as i32)
-        + (key_set.contains(&(KeyCode::LEFTSHIFT as i32)) as i32)
-        + (key_set.contains(&(KeyCode::RIGHTSHIFT as i32)) as i32)
-        + (key_set.contains(&(KeyCode::BACKSPACE as i32)) as i32)
-        + (key_set.contains(&(KeyCode::ENTER as i32)) as i32)
-        + (key_set.contains(&(KeyCode::ESC as i32)) as i32)
-        + (key_set.contains(&(KeyCode::PAUSE as i32)) as i32)
-        ;
-      
-      let name = match &*working_name {
-        None => "".to_string(),
-        Some(name) => name.clone()
-      };
-      
-      let has_scroll_down = key_set.contains(&(KeyCode::SCROLLDOWN as i32));
-      let lacks_leds = !ev_set.contains(&0x11);
-      let has_mouse_in_name = name.contains("Mouse");
-      let is_cros_ec = name == "cros_ec";
-      
-      let mousey = (has_scroll_down as i32) + (lacks_leds as i32) + (has_mouse_in_name as i32) >= 2;
-      
-      let has_keyboard_in_name = name.to_lowercase().contains("keyboard");
-      
-      let is_keyboard = num_keys >= 20 && num_normal_keys >= 3 && (has_keyboard_in_name || !mousey) && !is_cros_ec && !is_security_key(&name);
-      
-      match &*working_sysfs_path {
-        None => (),
-        Some(p) => {
-          res.push(ExtractedProcBusInputDevice {
-            sysfs_path: p.to_string(),
-            name,
-            is_keyboard
-          });
-        }
-      }
-    }
-  }
-  
   res
 }
 
 pub fn list_keyboards(verbose: bool) -> io::Result<Vec<ExtractedKeyboard>> {
-  Ok(list_keyboards_and_excluded(verbose)?.0)
+  Ok(survey_input_devices(verbose)?.keyboards)
 }
 
-pub fn list_keyboards_and_excluded(verbose: bool) -> io::Result<(Vec<ExtractedKeyboard>, Vec<ExcludedKeyboardLikeDevice>)> {
-  let mut res = Vec::new();
+pub fn survey_input_devices(verbose: bool) -> io::Result<InputDeviceSurvey> {
+  let mut res = InputDeviceSurvey { keyboards: Vec::new(), excluded: Vec::new(), connected_names: HashSet::new() };
 
   let proc_bus_input_devices = read_to_string("/proc/bus/input/devices")?;
-  let (extracted, excluded) = extract_keyboards_from_proc_bus_input_devices(&proc_bus_input_devices, verbose);
+
+  for dev in extract_proc_bus_input_devices(&proc_bus_input_devices, verbose) {
+    if dev.is_own_device {
+      continue;
+    }
+    res.connected_names.insert(dev.name.clone());
+
+    if !dev.is_keyboard && dev.exclusion_reason.is_none() {
+      continue;
+    }
+    let Some(dev_path) = dev_path_for_sysfs_name(&dev.sysfs_path)? else {
+      continue;
+    };
+    let is_virtual = is_virtual_device(&dev.sysfs_path);
+    if verbose {
+      println!("{} is {} (is_keyboard={}, is_virtual={})", dev.name, dev_path.to_string_lossy(), dev.is_keyboard, is_virtual);
+    }
+
+    match dev.exclusion_reason {
+      None => res.keyboards.push(ExtractedKeyboard { dev_path, name: dev.name, is_virtual }),
+      Some(reason) => res.excluded.push(ExcludedKeyboardLikeDevice { dev_path, name: dev.name, is_virtual, reason: reason.to_string() })
+    }
+  }
 
   if verbose {
-    println!("Found from /proc/bus/input/devices:");
-    for dev in &extracted {
-      println!(" * {} {}", dev.name, dev.sysfs_path);
-    }
-    println!("");
+    println!();
   }
 
-  for dev in extracted {
-    if verbose {
-      println!("Inspecting {}", dev.name);
-    }
-    
-    let p = dev.sysfs_path;
-    if !p.starts_with("/devices/virtual/input/") {
-      match dev_path_for_sysfs_name(&p)? {
-        None => (),
-        Some(dev_path) => {
-          res.push(ExtractedKeyboard {
-            dev_path,
-            name: dev.name
-          });
-        }
-      }
-    }
-    else {
-      if verbose {
-        println!("It's a virtual keyboard ({}), skipping.", p);
-      }
-    }
-    
-    if verbose {
-      println!("");
-    }
-  }
-
-  Ok((res, excluded))
+  Ok(res)
 }
 
 pub fn list_input_devices() -> io::Result<Vec<ExtractedInputDevice>> {
   let mut res = Vec::new();
-  
+
   let proc_bus_input_devices = read_to_string("/proc/bus/input/devices")?;
-  let extracted = extract_input_devices_from_proc_bus_input_devices(&proc_bus_input_devices);
-  
-  for dev in extracted {
-    let p = dev.sysfs_path;
-    if !p.starts_with("/devices/virtual/input/") {
-      match dev_path_for_sysfs_name(&p)? {
-        None => (),
-        Some(dev_path) => {
-          res.push(ExtractedInputDevice {
-            dev_path,
-            name: dev.name,
-            is_keyboard: dev.is_keyboard
-          });
-        }
-      }
+
+  for dev in extract_proc_bus_input_devices(&proc_bus_input_devices, false) {
+    if let Some(dev_path) = dev_path_for_sysfs_name(&dev.sysfs_path)? {
+      res.push(ExtractedInputDevice {
+        dev_path,
+        is_virtual: is_virtual_device(&dev.sysfs_path),
+        name: dev.name,
+        is_keyboard: dev.is_keyboard,
+        is_own_device: dev.is_own_device,
+      });
     }
   }
-  
+
   Ok(res)
 }
 
-fn dev_path_for_sysfs_name(sysfs_name: &String) -> io::Result<Option<PathBuf>> {
+fn dev_path_for_sysfs_name(sysfs_name: &str) -> io::Result<Option<PathBuf>> {
   let mut sysfs_path = "/sys".to_string();
   sysfs_path.push_str(sysfs_name);
 
-  for _entry in Path::new(&sysfs_path).read_dir()? {
+  let entries = match Path::new(&sysfs_path).read_dir() {
+    Ok(entries) => entries,
+    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(e) => return Err(e),
+  };
+
+  for _entry in entries {
     let entry = _entry?;
     let path = entry.path();
     match path.file_name() {
@@ -460,7 +405,12 @@ fn dev_path_for_sysfs_name(sysfs_name: &String) -> io::Result<Option<PathBuf>> {
         if name.starts_with("event") {
           let mut uevent_path = path.clone();
           uevent_path.push("uevent");
-          for _line in io::BufReader::new(File::open(uevent_path)?).lines() {
+          let file = match File::open(uevent_path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+          };
+          for _line in io::BufReader::new(file).lines() {
             let line = _line?;
             if line.starts_with("DEVNAME=") {
               let dev_name = line[8..].to_string();
@@ -474,7 +424,7 @@ fn dev_path_for_sysfs_name(sysfs_name: &String) -> io::Result<Option<PathBuf>> {
       }
     }
   }
-  
+
   Ok(None)
 }
 
@@ -482,6 +432,12 @@ fn dev_path_for_sysfs_name(sysfs_name: &String) -> io::Result<Option<PathBuf>> {
 mod tests {
   use crate::example_hardware;
   use super::*;
+
+  /// The keyboards, and the keyboard-like devices that aren't.
+  fn extract_keyboards(text: &str) -> (Vec<ExtractedProcBusInputDevice>, Vec<ExtractedProcBusInputDevice>) {
+    let (keyboards, others): (Vec<_>, Vec<_>) = extract_proc_bus_input_devices(text, false).into_iter().partition(|d| d.is_keyboard);
+    (keyboards, others.into_iter().filter(|d| d.exclusion_reason.is_some()).collect())
+  }
 
   #[test]
   fn test_parse_mask() {
@@ -524,11 +480,7 @@ mod tests {
        B: EV=120013\n\
        B: KEY={}{}\n", "ffffffffffffffff ".repeat(11), last_word);
     
-    let is_keyboard = |text: &str| {
-      let listed = !extract_keyboards_from_proc_bus_input_devices(text, false).0.is_empty();
-      assert_eq!(extract_input_devices_from_proc_bus_input_devices(text)[0].is_keyboard, listed);
-      listed
-    };
+    let is_keyboard = |text: &str| extract_proc_bus_input_devices(text, false)[0].is_keyboard;
     
     assert!(is_keyboard(&device("fffffffffffffffe")));
     assert!(!is_keyboard(&device("0")));
@@ -555,7 +507,7 @@ mod tests {
   #[test]
   fn test_security_key_exclusion() {
     let text = example_hardware::SECURITY_KEYS_ONLY;
-    let (keyboards, excluded) = extract_keyboards_from_proc_bus_input_devices(text, false);
+    let (keyboards, excluded) = extract_keyboards(text);
     assert!(keyboards.is_empty(),
       "Expected no keyboards, but found: {:?}",
       keyboards.iter().map(|k| &k.name).collect::<Vec<_>>());
@@ -566,8 +518,8 @@ mod tests {
     assert!(excluded_names.contains(&"Yubico YubiKey OTP+FIDO+CCID"),
       "Expected YubiKey in excluded list, got: {:?}", excluded_names);
     for d in &excluded {
-      assert!(d.reason.contains("security key"),
-        "Expected security-key reason, got: {:?}", d.reason);
+      assert!(d.exclusion_reason.unwrap().contains("security key"),
+        "Expected security-key reason, got: {:?}", d.exclusion_reason);
     }
   }
 
@@ -575,7 +527,7 @@ mod tests {
   fn test_gaming_mouse_exclusion() {
     let text = example_hardware::GAMING_MOUSE_SETUP_1;
 
-    let (keyoards, _excluded) = extract_keyboards_from_proc_bus_input_devices(text, false);
+    let (keyoards, _excluded) = extract_keyboards(text);
     
     println!("Found:");
     for keyboard in &keyoards {
@@ -603,5 +555,81 @@ mod tests {
       }
     }
   }
-}
 
+  #[test]
+  fn test_virtual_keyboard_allowed_and_totalmapper_excluded() {
+    let text = r#"I: Bus=0003 Vendor=0001 Product=0001 Version=0001
+N: Name="totalmapper"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input33
+U: Uniq=
+H: Handlers=sysrq kbd event27 rfkill
+B: PROP=0
+B: EV=13
+B: KEY=3ffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff fffffffffffffffe
+B: MSC=0
+
+I: Bus=0006 Vendor=2d40 Product=0001 Version=0001
+N: Name="PICO Connect Virtual Keyboard"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input640
+U: Uniq=
+H: Handlers=sysrq kbd event31 rfkill
+B: PROP=0
+B: EV=3
+B: KEY=1ffffffffffffff ffffffffffffffff ffffffffffffffff fffffffffffffffe
+
+I: Bus=0006 Vendor=2d40 Product=0003 Version=0001
+N: Name="PICO Connect Virtual Pointer"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input641
+U: Uniq=
+H: Handlers=event256 js0 mouse3
+B: PROP=0
+B: EV=f
+B: KEY=70000 0 0 0 0
+B: REL=1943
+B: ABS=3
+"#;
+
+    let devices = extract_proc_bus_input_devices(text, false);
+    assert_eq!(devices.len(), 3);
+
+    let own = devices.iter().find(|d| d.name == "totalmapper").unwrap();
+    assert!(own.is_own_device);
+    assert!(!own.is_keyboard);
+
+    let vkbd = devices.iter().find(|d| d.name == "PICO Connect Virtual Keyboard").unwrap();
+    assert!(!vkbd.is_own_device);
+    assert!(vkbd.is_keyboard);
+
+    let vptr = devices.iter().find(|d| d.name == "PICO Connect Virtual Pointer").unwrap();
+    assert!(!vptr.is_own_device);
+    assert!(!vptr.is_keyboard);
+
+    let (keyboards, excluded) = extract_keyboards(text);
+    let keyboard_names: Vec<&str> = keyboards.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(keyboard_names, vec!["PICO Connect Virtual Keyboard"]);
+    assert!(excluded.is_empty(), "Expected no spurious excluded devices, got: {:?}",
+      excluded.iter().map(|d| (&d.name, &d.exclusion_reason)).collect::<Vec<_>>());
+  }
+
+  #[test]
+  fn test_is_totalmapper_device_requires_virtual_sysfs() {
+    assert!(is_totalmapper_device("totalmapper", "/devices/virtual/input/input42"));
+    assert!(!is_totalmapper_device("totalmapper", "/devices/pci0000:00/input/input42"));
+    assert!(!is_totalmapper_device("PICO Connect Virtual Keyboard", "/devices/virtual/input/input42"));
+  }
+
+  #[test]
+  fn test_virtual_keyboards_listed_separately() {
+    let keyboard = |name: &str, path: &str, is_virtual| ExtractedKeyboard { name: name.to_string(), dev_path: path.into(), is_virtual };
+    let survey = InputDeviceSurvey {
+      keyboards: vec![keyboard("Virtual One", "/dev/input/event1", true), keyboard("Real One", "/dev/input/event2", false)],
+      excluded: vec![],
+      connected_names: HashSet::new()
+    };
+    let text = describe_survey(&survey);
+    assert!(text.starts_with("Real One: /dev/input/event2\n\nVirtual keyboards (created by software):\n  Virtual One: /dev/input/event1\n"), "{}", text);
+  }
+}

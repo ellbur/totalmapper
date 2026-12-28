@@ -21,11 +21,11 @@ It is more flexible than tools like `xmodmap` and `xkb` in that it lets you use 
 ## Packages
 
 * Ubuntu amd64:
-    * [`totalmapper_1.10.0-jammy_amd64.deb`](https://github.com/ellbur/totalmapper/releases/download/v1.10.0/totalmapper_1.10.0-jammy_amd64.deb)
-    * [`totalmapper_1.10.0-noble_amd64.deb`](https://github.com/ellbur/totalmapper/releases/download/v1.10.0/totalmapper_1.10.0-noble_amd64.deb)
+    * [`totalmapper_1.11.0-jammy_amd64.deb`](https://github.com/ellbur/totalmapper/releases/download/v1.11.0/totalmapper_1.11.0-jammy_amd64.deb)
+    * [`totalmapper_1.11.0-noble_amd64.deb`](https://github.com/ellbur/totalmapper/releases/download/v1.11.0/totalmapper_1.11.0-noble_amd64.deb)
 * Self-contained Linux binaries (useful for Chrome OS):
-    * [`totalmapper-static-linux-amd64-1.10.0.tar.gz`](https://github.com/ellbur/totalmapper/releases/download/v1.10.0/totalmapper-static-linux-amd64-1.10.0.tar.gz)
-    * [`totalmapper-static-linux-aarch64-1.10.0.tar.gz`](https://github.com/ellbur/totalmapper/releases/download/v1.10.0/totalmapper-static-linux-aarch64-1.10.0.tar.gz)
+    * [`totalmapper-static-linux-amd64-1.11.0.tar.gz`](https://github.com/ellbur/totalmapper/releases/download/v1.11.0/totalmapper-static-linux-amd64-1.11.0.tar.gz)
+    * [`totalmapper-static-linux-aarch64-1.11.0.tar.gz`](https://github.com/ellbur/totalmapper/releases/download/v1.11.0/totalmapper-static-linux-aarch64-1.11.0.tar.gz)
 
 ## From source
 
@@ -156,19 +156,21 @@ Mappings that you don't change stay in the file exactly as they were written. Th
 
 ## Customizing a layout
 
-To change a few keys of a builtin layout without copying the whole thing, append your own mappings to it with `--customize`:
+To change a few keys of a builtin layout without copying the whole thing, append your own mappings to it with `--and-mappings`:
 
 ```sh
-totalmapper remap --default-layout caps-for-movement --customize '{"from": ["CAPSLOCK", "Q"], "to": "ESC"}' --all-keyboards
+totalmapper remap --default-layout caps-for-movement --and-mappings '{"from": ["CAPSLOCK", "Q"], "to": "ESC"}' --all-keyboards
 ```
 
-Or put them in a file and use `--customize-file`:
+Or put them in a file and use `--and-layout-file`:
 
 ```sh
-totalmapper remap --default-layout caps-for-movement --customize-file my-changes.json --all-keyboards
+totalmapper remap --default-layout caps-for-movement --and-layout-file my-changes.json --all-keyboards
 ```
 
 Both options take a single mapping, a list of mappings (`[{...}, {...}]`), or a whole layout (`{"mappings": [...]}`), using the syntax described [below](#defining-layouts). You can repeat and combine them. They also work with `--layout-file`, and with the `draw-layout` and `add-systemd-service` commands. `add-systemd-service` saves a copy of the result, so run it again after changing your file.
+
+In version 1.10.0 these options were called `--customize` and `--customize-file`. Those names still work.
 
 Customizations behave exactly as if you had added them to the end of the layout, in the order given:
 
@@ -201,7 +203,32 @@ Then, use the `--exclude` option to exclude it:
 sudo totalmapper add-systemd-service --default-layout caps-for-movement --exclude 'AT Translated Set 2 keyboard'
 ```
 
-### If the udev rule misses keyboards
+### Virtual keyboards
+
+Some programs, such as remote desktops, VR streaming and transcription software, type through a virtual keyboard. `totalmapper` does not remap virtual keyboards unless you ask it to, because that would garble the text that, for example, transcription software types. `totalmapper list-keyboards` lists them in a separate section:
+
+```sh
+$ totalmapper list-keyboards
+AT Translated Set 2 keyboard: /dev/input/event4
+
+Virtual keyboards (created by software):
+  PICO Connect Virtual Keyboard: /dev/input/event31
+...
+```
+
+To remap virtual keyboards too, add one of these options to `add-systemd-service`:
+
+* `--include-virtual-by-pattern 'PICO Connect*'` includes the virtual keyboards with matching names. You can repeat it.
+* `--include-all-virtual` includes all virtual keyboards, except `totalmapper`'s own.
+* `--dev-file /dev/input/event31` includes that device whatever it is, even if `totalmapper` does not think it is a keyboard. The device must be connected when you run the command. Because the number in its path can change, the `udev` rule recognizes it by its name, IDs and keys, or by the link if you give a path in `/dev/input/by-id/` or `/dev/input/by-path/`.
+
+`--exclude` wins over the two `--include` options, but not over `--dev-file`.
+
+When you run `add-systemd-service`, it tells you about virtual keyboards that will not be remapped. That includes ones that are not connected now but appear in the kernel log of the last 30 days.
+
+The two `--include` options also work with `totalmapper remap`, together with `--all-keyboards` or `--auto-all-keyboards`. `totalmapper remap --dev-file` remaps whatever device you name, unless you add `--only-if-keyboard` or `--exclude`.
+
+### If the default udev rule is unreliable
 
 On some computers the `udev` rule does not reliably start `totalmapper` for every keyboard. If that happens, use `--auto-all-keyboards`:
 
@@ -209,7 +236,7 @@ On some computers the `udev` rule does not reliably start `totalmapper` for ever
 sudo totalmapper add-systemd-service --default-layout caps-for-movement --auto-all-keyboards --and-start
 ```
 
-Instead of a `udev` rule that starts one service per keyboard, this installs a single service, `totalmapper-auto.service`, that starts at boot and watches `/dev/input` for keyboards itself. `--exclude` works the same way.
+Instead of a `udev` rule that starts one service per keyboard, this installs a single service, `totalmapper-auto.service`, that starts at boot and watches `/dev/input` for keyboards itself. `--exclude`, `--include-virtual-by-pattern` and `--include-all-virtual` work the same way, but `--dev-file` is not available.
 
 Running `add-systemd-service` again with or without `--auto-all-keyboards` switches between the two: the old service is stopped and its files are removed. Without `--and-start`, your keyboards may stay unmapped after switching until you reboot or plug them in again.
 
@@ -253,6 +280,7 @@ The names of keys are taken from [the Linux header](https://github.com/torvalds/
 
 * The backtick/tilde key is called `“GRAVE”`.
 * The left and right “windows” keys are `“LEFTMETA”` and `“RIGHTMETA”`.
+* The menu key (usually between the right “windows” and Ctrl keys) is `“COMPOSE”`, not `“MENU”`, which is a different key.
 * The period is `“DOT”`.
 * The single quote is `“APOSTROPHE”`.
 

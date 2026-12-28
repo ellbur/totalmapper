@@ -3,9 +3,9 @@
 
 use crate::keys::Layout;
 use nix::errno::Errno::ENODEV;
-use wildmatch::WildMatch;
 use crate::key_transforms;
 use crate::keyboard_listing::{list_keyboards, ExtractedKeyboard, list_input_devices, ExtractedInputDevice};
+use crate::keyboard_selection::KeyboardSelection;
 use crate::dev_input_rw::{DevInputReader, DevInputWriter, Exclusion};
 use std::collections::HashMap;
 use std::thread::{spawn, JoinHandle};
@@ -28,23 +28,11 @@ use inotify::{
   WatchMask
 };
 
-pub fn do_remapping_loop_all_devices(layout: &Layout, excludes: &[&str], verbose: bool) -> Result<(), String> {
+pub fn do_remapping_loop_all_devices(layout: &Layout, selection: &KeyboardSelection, verbose: bool) -> Result<(), String> {
   match list_keyboards(false) {
     Err(e) => Err(format!("Failed to get the list of keyboards: {}", e)),
     Ok(devs) => {
-      let devs_with_exclusions = flag_excluded(devs, excludes);
-      
-      if verbose {
-        eprintln!("Got the list of keyboards:");
-        for dev in &devs_with_exclusions {
-          let excluded_flag_text = if dev.excluded { " (excluded)" } else { "" };
-          eprintln!(" * {:?}{}", dev.extracted_keyboard.dev_path, excluded_flag_text);
-        }
-      }
-      
-      let devs: Vec<ExtractedKeyboard> = devs_with_exclusions.into_iter()
-        .filter(|e| !e.excluded)
-        .map(|e| e.extracted_keyboard).collect();
+      let devs = select_keyboards(devs, selection, verbose);
       
       do_remapping_loop_these_devices(&devs.iter().map(|d| d.dev_path.clone()).collect(), layout, &None, verbose)
     }
@@ -57,7 +45,7 @@ struct WorkingChild {
   done: Arc<Mutex<bool>>
 }
 
-pub fn do_remapping_loop_auto_all_devices(layout: &Layout, excludes: &[&str], verbose: bool) -> Result<(), String> {
+pub fn do_remapping_loop_auto_all_devices(layout: &Layout, selection: &KeyboardSelection, verbose: bool) -> Result<(), String> {
   let mut inotify = Inotify::init().expect("Error initializing");
   inotify.watches().add("/dev/input", WatchMask::CREATE | WatchMask::ATTRIB)
     .expect("Failed to add watch");
@@ -94,19 +82,7 @@ pub fn do_remapping_loop_auto_all_devices(layout: &Layout, excludes: &[&str], ve
     match list_keyboards(false) {
       Err(e) => break Err(format!("Failed to get the list of keyboards: {}", e)),
       Ok(devs) => {
-        let devs_with_exclusions = flag_excluded(devs, excludes);
-        
-        if verbose {
-          eprintln!("Got the current list of keyboards:");
-          for dev in &devs_with_exclusions {
-            let excluded_flag_text = if dev.excluded { " (excluded)" } else { "" };
-            eprintln!(" * {:?}{}", dev.extracted_keyboard.dev_path, excluded_flag_text);
-          }
-        }
-        
-        let devs: Vec<ExtractedKeyboard> = devs_with_exclusions.into_iter()
-          .filter(|e| !e.excluded)
-          .map(|e| e.extracted_keyboard).collect();
+        let devs = select_keyboards(devs, selection, verbose);
         
         if verbose {
           eprintln!("Checking which devices are already running:")
@@ -149,8 +125,8 @@ pub fn do_remapping_loop_auto_all_devices(layout: &Layout, excludes: &[&str], ve
   }
 }
 
-pub fn do_remapping_loop_multiple_devices(devices: &Vec<&str>, skip_non_keyboard: bool, excludes: &[&str], layout: &Layout, tablet_mode_switch_device: &Option<&str>, verbose: bool) -> Result<(), String> {
-  let devices = filter_devices_verbose(devices, skip_non_keyboard, excludes, verbose)?;
+pub fn do_remapping_loop_multiple_devices(devices: &Vec<&str>, skip_non_keyboard: bool, selection: &KeyboardSelection, layout: &Layout, tablet_mode_switch_device: &Option<&str>, verbose: bool) -> Result<(), String> {
+  let devices = filter_devices_verbose(devices, skip_non_keyboard, selection, verbose)?;
 
   do_remapping_loop_these_devices(
     &devices.into_iter().map(|p| Path::new(p).to_path_buf()).collect(),
@@ -160,7 +136,24 @@ pub fn do_remapping_loop_multiple_devices(devices: &Vec<&str>, skip_non_keyboard
   )
 }
 
-fn filter_devices_verbose<'s>(devices: &Vec<&'s str>, skip_non_keyboard: bool, excludes: &[&str], verbose: bool) -> Result<Vec<&'s str>, String> {
+// Naming a device is an explicit request, so nothing but the options that ask
+// for a check (--only-if-keyboard and --exclude) can turn it down. The virtual
+// keyboard check belongs to --only-if-keyboard, because the systemd service
+// uses that when it is the udev rule, and not the user, that names the device.
+fn reason_to_skip_named_device(dev: Option<&ExtractedInputDevice>, skip_non_keyboard: bool, selection: &KeyboardSelection) -> Option<&'static str> {
+  match (dev, skip_non_keyboard) {
+    (None, true) => Some("not found in /proc/bus/input/devices"),
+    (None, false) => None,
+    (Some(dev), true) => {
+      if dev.is_own_device { Some("totalmapper's own output device") }
+      else if !dev.is_keyboard { Some("does not appear to be a keyboard") }
+      else { selection.reason_to_skip(&dev.name, dev.is_virtual) }
+    },
+    (Some(dev), false) => selection.reason_to_skip(&dev.name, false)
+  }
+}
+
+fn filter_devices_verbose<'s>(devices: &Vec<&'s str>, skip_non_keyboard: bool, selection: &KeyboardSelection, verbose: bool) -> Result<Vec<&'s str>, String> {
   use std::fs::canonicalize;
   let mut res = Vec::new();
   
@@ -175,18 +168,16 @@ fn filter_devices_verbose<'s>(devices: &Vec<&'s str>, skip_non_keyboard: bool, e
     println!("");
   }
     
-  let devs_with_exclusions = flag_excluded_input_devices(all_input_devices, excludes);
-  
-  let mut canonical_set: HashMap<String, PossiblyExcludedInputDevice> = HashMap::new();
-  for p in devs_with_exclusions {
-    if let Ok(q) = canonicalize(p.extracted_keyboard.dev_path.clone()) {
+  let mut canonical_set: HashMap<String, ExtractedInputDevice> = HashMap::new();
+  for p in all_input_devices {
+    if let Ok(q) = canonicalize(&p.dev_path) {
       if let Some(s) = q.to_str() {
         canonical_set.insert(s.to_string(), p);
       }
     }
     else {
       if verbose {
-        eprint!("Skipping {:?} because could not canonicalize path", p.extracted_keyboard.dev_path);
+        eprint!("Skipping {:?} because could not canonicalize path", p.dev_path);
       }
     }
   }
@@ -213,21 +204,15 @@ fn filter_devices_verbose<'s>(devices: &Vec<&'s str>, skip_non_keyboard: bool, e
             // For some reason canonicalize on some platforms doesn't do this
             let l = l.replace("//", "/");
 
-            if let Some(dev) = canonical_set.get(&l.to_string()) {
-              if skip_non_keyboard && !dev.extracted_keyboard.is_keyboard {
-                if verbose { eprintln!("Skipping {} ({}) ({}) because it does not appear to be a keyboard", s, l, dev.extracted_keyboard.name); }
-              }
-              else {
-                if dev.excluded {
-                  if verbose { eprintln!("Skipping {} ({}) ({}) because it was excluded by a pattern", s, l, dev.extracted_keyboard.name); }
-                }
-                else {
-                  res.push(*s)
+            let dev = canonical_set.get(&l);
+            match reason_to_skip_named_device(dev, skip_non_keyboard, selection) {
+              None => res.push(*s),
+              Some(reason) => {
+                if verbose {
+                  let name = dev.map(|d| d.name.as_str()).unwrap_or("unknown device");
+                  eprintln!("Skipping {} ({}) ({}): {}", s, l, name, reason);
                 }
               }
-            }
-            else {
-              if verbose { eprintln!("Skipping {} ({}) because it was not found in /proc/bus/input/devices", s, l); }
             }
           }
         }
@@ -238,35 +223,17 @@ fn filter_devices_verbose<'s>(devices: &Vec<&'s str>, skip_non_keyboard: bool, e
   Ok(res)
 }
 
-struct PossiblyExcludedDevice {
-  extracted_keyboard: ExtractedKeyboard,
-  excluded: bool
-}
-
-struct PossiblyExcludedInputDevice {
-  extracted_keyboard: ExtractedInputDevice,
-  excluded: bool
-}
-
-fn flag_excluded(devices: Vec<ExtractedKeyboard>, excludes: &[&str]) -> Vec<PossiblyExcludedDevice> {
-  let wilds: Vec<WildMatch> = excludes.iter().map(|e| WildMatch::new(e)).collect();
-  devices.into_iter().map(|d| {
-    let excluded = wilds.iter().any(|w| w.matches(&d.name));
-    PossiblyExcludedDevice {
-      extracted_keyboard: d,
-      excluded
+fn select_keyboards(devices: Vec<ExtractedKeyboard>, selection: &KeyboardSelection, verbose: bool) -> Vec<ExtractedKeyboard> {
+  if verbose {
+    eprintln!("Got the list of keyboards:");
+  }
+  devices.into_iter().filter(|dev| {
+    let reason = selection.reason_to_skip(&dev.name, dev.is_virtual);
+    if verbose {
+      let reason_text = reason.map(|r| format!(" (skipping: {})", r)).unwrap_or_default();
+      eprintln!(" * {} {:?}{}", dev.name, dev.dev_path, reason_text);
     }
-  }).collect()
-}
-
-fn flag_excluded_input_devices(devices: Vec<ExtractedInputDevice>, excludes: &[&str]) -> Vec<PossiblyExcludedInputDevice> {
-  let wilds: Vec<WildMatch> = excludes.iter().map(|e| WildMatch::new(e)).collect();
-  devices.into_iter().map(|d| {
-    let excluded = wilds.iter().any(|w| w.matches(&d.name));
-    PossiblyExcludedInputDevice {
-      extracted_keyboard: d,
-      excluded
-    }
+    reason.is_none()
   }).collect()
 }
 
@@ -1014,5 +981,27 @@ mod tests {
     do_remapping_loop_one_device(&mut driver, layout, true).unwrap();
     driver.finish();
   }
-}
 
+  #[test]
+  fn naming_a_device_overrides_checks() {
+    let device = |is_keyboard, is_own_device| ExtractedInputDevice {
+      dev_path: "/dev/input/event1".into(), name: "Some Device".to_string(), is_keyboard, is_virtual: true, is_own_device
+    };
+    let skipped = |dev: Option<&ExtractedInputDevice>, only_if_keyboard, selection: &KeyboardSelection|
+      reason_to_skip_named_device(dev, only_if_keyboard, selection).is_some();
+    
+    let default = KeyboardSelection::default();
+    for dev in [None, Some(&device(true, false)), Some(&device(false, false)), Some(&device(false, true))] {
+      assert!(!skipped(dev, false, &default));
+      assert!(skipped(dev, true, &default));
+    }
+    
+    let include_all = KeyboardSelection { include_all_virtual: true, ..Default::default() };
+    assert!(!skipped(Some(&device(true, false)), true, &include_all));
+    assert!(skipped(Some(&device(false, false)), true, &include_all));
+    assert!(skipped(Some(&device(false, true)), true, &include_all));
+    
+    let exclude = KeyboardSelection { excludes: vec!["Some*".to_string()], ..Default::default() };
+    assert!(skipped(Some(&device(true, false)), false, &exclude));
+  }
+}
