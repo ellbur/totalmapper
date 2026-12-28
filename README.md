@@ -126,11 +126,14 @@ Leave out `--default-layout` to start with an empty layout, or to edit a file th
 ```
  my-layout.json
 You are viewing the layer with the following modifiers: CAPSLOCK
+
   [ ] @shift  [ ] @ctrl  [ ] LEFTALT  [ ] RIGHTALT  [ ] LEFTMETA  [x] CAPSLOCK
   [ ] TAB  other...
 Select and deselect modifiers above to view a different layer (arrows, Space)
+
 Select region of keyboard to edit (arrows):
  [Letters]  F keys   Navigation   Numpad   Space row   Other
+
 ┌`───┬1───┬2───┬3───┬4───┬5───┬6───┬7───┬8───┬9───┬0───┬-───┬=───┬Backspace┐
 │    │    │    │    │    │    │    │    │    │    │    │    │    │         │
 │    │    │    │    │    │    │    │    │    │    │    │    │    │         │
@@ -154,9 +157,11 @@ Move with the arrow keys. At the top, select the modifiers whose layer you want 
 
 * A character, such as `a`, `A` or `<`
 * The name of a key, such as `left` or `volumeup`
-* Several keys pressed together, such as `ctrl+left`. <kbd>Tab</kbd> adds the `+`.
+* Several keys pressed together, such as `ctrl+left`. Modifiers usually come first. <kbd>Tab</kbd> adds another key, and <kbd>←</kbd> and <kbd>→</kbd> let you add one before or after the others.
 * `none` to make the key do nothing
 * `@` and a name, such as `@symbol`, to make the key a modifier. See [modifier aliases](#modifier-aliases).
+
+While you type, choose from the suggestions with <kbd>↑</kbd> and <kbd>↓</kbd>. <kbd>Enter</kbd> and <kbd>Tab</kbd> take the highlighted one.
 
 <kbd>Delete</kbd> removes the mapping, so that the key does whatever it would do otherwise. <kbd>Ctrl</kbd> + <kbd>F</kbd> finds a key by name. <kbd>Esc</kbd> cancels what you are typing, or quits.
 

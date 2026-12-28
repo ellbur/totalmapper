@@ -400,14 +400,18 @@ impl EditableLayout {
           }
         }
       }
-      for (name, keys) in STANDARD_ALIASES.iter().rev() {
-        if modifiers.contains(&Modifier::Alias(name.to_string())) && !self.defines_alias(name) {
-          for k in keys.iter().rev() {
-            insert(&mut entries, 0, Mapping::Alias(f::AliasMapping {
-              from: f::AliasFromKeys { keys: vec![*k] },
-              to: f::AliasToKeys { initial: vec![], terminal: name.to_string() }
-            }));
-          }
+    }
+
+    for (name, keys) in STANDARD_ALIASES.iter().rev() {
+      // Another key that becomes @shift should not replace the shift keys
+      let is_added = *code == Code::Alias(name.to_string()) && !keys.contains(&key);
+      let is_offered = self.aliases().iter().any(|(n, _)| n == name) && !self.defines_alias(name);
+      if is_offered && (is_added || modifiers.contains(&Modifier::Alias(name.to_string()))) {
+        for k in keys.iter().rev() {
+          insert(&mut entries, 0, Mapping::Alias(f::AliasMapping {
+            from: f::AliasFromKeys { keys: vec![*k] },
+            to: f::AliasToKeys { initial: vec![], terminal: name.to_string() }
+          }));
         }
       }
     }
@@ -658,12 +662,24 @@ pub fn modifier_name(modifier: &Modifier) -> String {
 /// pressed with `held`. A letter on its own can be upper case, but `Ctrl+C`
 /// means the same as `ctrl+c`.
 pub fn parse_code(text: &str, held: &[Modifier]) -> Result<Code, String> {
-  let trimmed = if text == " " { "space" } else { text.trim() };
-  if trimmed.eq_ignore_ascii_case("none") || trimmed == "[]" {
+  parse_code_keys(&split_code(text), held)
+}
+
+/// Like `parse_code`, for a code that is already split into keys.
+pub fn parse_code_keys<S: AsRef<str>>(keys: &[S], held: &[Modifier]) -> Result<Code, String> {
+  let keys: Vec<&str> = keys.iter().map(|k| match k.as_ref() {
+    " " => "space",
+    key => key.trim()
+  }).collect();
+  if keys.is_empty() || keys.contains(&"") {
+    return Err("A key is missing".to_string());
+  }
+  if keys.len() == 1 && (keys[0].eq_ignore_ascii_case("none") || keys[0] == "[]") {
     return Ok(Code::Keys(f::SingleToKeys { initial: vec![], terminal: f::SingleTerminalToKey::Null }));
   }
 
-  let (initial, last) = split_code(trimmed)?;
+  let last = keys[keys.len() - 1];
+  let initial = &keys[.. keys.len() - 1];
   if initial.is_empty() {
     if last.starts_with('@') && last != "@" {
       check_alias_name(last)?;
@@ -680,8 +696,7 @@ pub fn parse_code(text: &str, held: &[Modifier]) -> Result<Code, String> {
   }
 
   let mut modifiers = vec![];
-  for name in initial {
-    let name = name.trim();
+  for name in initial.iter().copied() {
     let modifier = if name.starts_with('@') {
       let alias = Modifier::Alias(name.to_string());
       if !held.contains(&alias) {
@@ -706,8 +721,8 @@ pub fn parse_code(text: &str, held: &[Modifier]) -> Result<Code, String> {
     }
   }
 
-  if last.trim().starts_with('@') && last.trim() != "@" {
-    return Err(format!("{} can't come last", last.trim()));
+  if last.starts_with('@') && last != "@" {
+    return Err(format!("{} can't come last", last));
   }
   let (needs_shift, key) = parse_key(last)?;
   let shift = find_modifier(held, LEFTSHIFT);
@@ -722,7 +737,7 @@ pub fn parse_code(text: &str, held: &[Modifier]) -> Result<Code, String> {
 }
 
 /// Splits at each `+`, except one that is itself the last key.
-fn split_code(text: &str) -> Result<(Vec<&str>, &str), String> {
+pub fn split_code(text: &str) -> Vec<String> {
   let (initial, last) = if text == "+" {
     (None, "+")
   }
@@ -735,20 +750,39 @@ fn split_code(text: &str) -> Result<(Vec<&str>, &str), String> {
       None => (None, text)
     }
   };
-  let initial: Vec<&str> = initial.map_or(vec![], |i| i.split('+').collect());
-  if last.trim().is_empty() || initial.iter().any(|i| i.trim().is_empty()) {
-    return Err("A key is missing next to the +".to_string());
-  }
-  Ok((initial, last))
+  initial.into_iter().flat_map(|i| i.split('+')).chain(Some(last)).map(|k| k.to_string()).collect()
 }
 
-fn check_alias_name(name: &str) -> Result<(), String> {
+pub fn check_alias_name(name: &str) -> Result<(), String> {
   if name.len() > 1 && name[1 ..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
     Ok(())
   } else {
     Err("After the @, give a name of letters and digits".to_string())
   }
 }
+
+/// Names that people may expect, besides the ones in the JSON format.
+pub const OTHER_NAMES: [(&str, KeyCode); 19] = [
+  ("shift", LEFTSHIFT),
+  ("ctrl", LEFTCTRL),
+  ("control", LEFTCTRL),
+  ("alt", LEFTALT),
+  ("altgr", RIGHTALT),
+  ("ralt", RIGHTALT),
+  ("meta", LEFTMETA),
+  ("super", LEFTMETA),
+  ("win", LEFTMETA),
+  ("escape", ESC),
+  ("return", ENTER),
+  ("caps", CAPSLOCK),
+  ("bksp", BACKSPACE),
+  ("del", DELETE),
+  ("ins", INSERT),
+  ("pgup", PAGEUP),
+  ("pgdn", PAGEDOWN),
+  ("prtsc", SYSRQ),
+  ("printscreen", SYSRQ)
+];
 
 /// Whether shift is needed, and the key.
 fn parse_key(name: &str) -> Result<(bool, KeyCode), String> {
@@ -759,24 +793,10 @@ fn parse_key(name: &str) -> Result<(bool, KeyCode), String> {
       .map(|sink| (sink.sh, sink.k))
       .ok_or_else(|| format!("No key on a US keyboard types {}", name));
   }
-  let key = match lower.as_str() {
-    "shift" => LEFTSHIFT,
-    "ctrl" | "control" => LEFTCTRL,
-    "alt" => LEFTALT,
-    "altgr" | "ralt" => RIGHTALT,
-    "meta" | "super" | "win" => LEFTMETA,
-    "escape" => ESC,
-    "return" => ENTER,
-    "caps" => CAPSLOCK,
-    "bksp" => BACKSPACE,
-    "del" => DELETE,
-    "ins" => INSERT,
-    "pgup" => PAGEUP,
-    "pgdn" => PAGEDOWN,
-    "prtsc" | "printscreen" => SYSRQ,
-    _ => return parse_key_code(&name.to_uppercase()).map(|k| (false, k)).map_err(|_| format!("There is no key named {}", name))
-  };
-  Ok((false, key))
+  if let Some((_, key)) = OTHER_NAMES.iter().find(|(other, _)| *other == lower) {
+    return Ok((false, *key));
+  }
+  parse_key_code(&name.to_uppercase()).map(|k| (false, k)).map_err(|_| format!("There is no key named {}", name))
 }
 
 /// Reads the name of a modifier or of a physical key.
@@ -986,6 +1006,15 @@ mod tests {
     assert_eq!(set(&layout, &["TAB"], K, "down").cell(&[], TAB), Cell::Empty);
     // Real modifiers keep working
     assert_eq!(set(&empty, &["LEFTALT"], J, "left").entries.len(), 1);
+  }
+
+  #[test]
+  fn another_key_can_join_a_standard_alias() {
+    let empty = EditableLayout::parse(EMPTY_LAYOUT).unwrap();
+    let layout = set(&set(&empty, &[], CAPSLOCK, "@shift"), &["@shift"], A, "b");
+    for shift in [CAPSLOCK, LEFTSHIFT, RIGHTSHIFT] {
+      assert_eq!(run(&layout, &[P(shift), P(A)]).last(), Some(&P(B)), "{:?}", shift);
+    }
   }
 
   #[test]

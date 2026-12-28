@@ -13,8 +13,12 @@ use crossterm::{execute, queue};
 use lazy_static::lazy_static;
 use crate::fancy_keys::Modifier;
 use crate::keys::KeyCode::{self, *};
-use crate::layout_drawing::{key_name, label_action, short_name, Action, KEY_CHARS, ROWS};
-use crate::layout_editing::{describe_code, modifier_name, parse_code, parse_modifier_name, Cell, Code, EditableLayout, EMPTY_LAYOUT};
+use crate::char_production_map::CHAR_ACCESS_MAP;
+use crate::layout_drawing::{is_modifier, key_name, label_action, short_name, Action, KEY_CHARS, ROWS};
+use crate::layout_editing::{
+  check_alias_name, describe_code, modifier_name, parse_code, parse_code_keys, parse_modifier_name, split_code, Cell, Code,
+  EditableLayout, EMPTY_LAYOUT, OTHER_NAMES
+};
 
 const MIN_WIDTH: usize = 80;
 const MIN_HEIGHT: usize = 24;
@@ -121,8 +125,55 @@ enum PromptKind {
 
 struct Prompt {
   kind: PromptKind,
-  text: String,
+  /// The keys of a code. Other prompts always have one part. An empty part is
+  /// a place to add a key.
+  parts: Vec<String>,
+  /// The part being typed
+  current: usize,
+  /// The selected suggestion
+  choice: usize,
   error: Option<String>
+}
+
+impl Prompt {
+  fn text(&self) -> &str {
+    &self.parts[self.current]
+  }
+
+  fn text_mut(&mut self) -> &mut String {
+    self.error = None;
+    self.choice = 0;
+    &mut self.parts[self.current]
+  }
+
+  /// Without the empty part.
+  fn keys(&self) -> Vec<String> {
+    self.parts.iter().filter(|p| !p.is_empty()).cloned().collect()
+  }
+
+  /// Moves to a new empty part before or after the current one. An empty part
+  /// that is left behind disappears.
+  fn go(&mut self, by: isize) {
+    let position = if self.text().is_empty() {
+      self.parts.remove(self.current);
+      (self.current as isize + by).max(0).min(self.parts.len() as isize) as usize
+    }
+    else if by < 0 {
+      self.current
+    }
+    else {
+      self.current + 1
+    };
+    self.parts.insert(position, String::new());
+    self.current = position;
+    self.choice = 0;
+    self.error = None;
+  }
+}
+
+struct Suggestion {
+  text: String,
+  is_new_alias: bool
 }
 
 struct Editor {
@@ -425,50 +476,151 @@ impl Editor {
   }
 
   fn open_prompt(&mut self, kind: PromptKind, text: String) {
-    self.prompt = Some(Prompt { kind, text, error: None });
+    let parts = if kind == PromptKind::Code { split_code(&text) } else { vec![text] };
+    self.prompt = Some(Prompt { kind, current: parts.len() - 1, parts, choice: 0, error: None });
   }
 
   fn handle_prompt_key(&mut self, key: KeyEvent) {
-    let suggestion = self.suggestions().into_iter().next();
+    let suggestions = self.suggestions();
     let prompt = match &mut self.prompt {
       Some(prompt) => prompt,
       None => return
     };
+    let is_code = prompt.kind == PromptKind::Code;
     let is_control = key.modifiers.contains(KeyModifiers::CONTROL);
+
     match key.code {
       Key::Esc => self.prompt = None,
       Key::Char('c') if is_control => self.prompt = None,
-      Key::Char('u') if is_control => prompt.text.clear(),
+      Key::Char('u') if is_control => prompt.text_mut().clear(),
+      Key::Char('+') if is_code && !prompt.text().is_empty() => self.add_key(),
       Key::Char(ch) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
-        prompt.error = None;
-        prompt.text.push(ch);
+        prompt.text_mut().push(ch);
+      },
+      Key::Backspace if prompt.text().is_empty() && prompt.current > 0 => {
+        // Continue with the key before the +
+        prompt.parts.remove(prompt.current);
+        prompt.current -= 1;
+        prompt.text_mut();
       },
       Key::Backspace => {
-        prompt.error = None;
-        prompt.text.pop();
+        prompt.text_mut().pop();
       },
-      Key::Right => if let Some(suggestion) = suggestion {
-        complete(&mut prompt.text, &suggestion);
-      },
-      Key::Enter => self.accept_prompt(),
-      Key::Tab if prompt.kind == PromptKind::Code && !prompt.text.trim().is_empty() && !is_waiting_for_key(&prompt.text) => {
-        prompt.error = None;
-        if let (Err(_), Some(suggestion)) = (parse_code(&prompt.text, &self.modifiers), suggestion) {
-          complete(&mut prompt.text, &suggestion);
+      Key::Down if !suggestions.is_empty() => prompt.choice = (prompt.choice + 1) % suggestions.len(),
+      Key::Up if !suggestions.is_empty() => prompt.choice = (prompt.choice + suggestions.len() - 1) % suggestions.len(),
+      Key::Left | Key::Right if is_code => {
+        let by = if key.code == Key::Left { -1 } else { 1 };
+        if self.take_suggestion() {
+          if let Some(prompt) = &mut self.prompt {
+            prompt.go(by);
+          }
         }
-        prompt.text.push('+');
+      },
+      Key::Tab if is_code => if !prompt.text().is_empty() {
+        self.add_key();
+      },
+      Key::Tab => {
+        self.take_suggestion();
+      },
+      Key::F(3) => if let Some((_, keys)) = self.swapped_keys() {
+        if let Some(prompt) = &mut self.prompt {
+          prompt.current = keys.len() - 1;
+          prompt.parts = keys;
+          prompt.text_mut();
+        }
+      },
+      Key::Enter => {
+        if self.take_suggestion() {
+          self.accept_prompt();
+        }
       },
       _ => ()
     }
   }
 
+  /// Replaces what is typed by the selected suggestion. If there is none, shows
+  /// an error and returns false.
+  fn take_suggestion(&mut self) -> bool {
+    let suggestions = self.suggestions();
+    let prompt = match &mut self.prompt {
+      Some(prompt) => prompt,
+      None => return false
+    };
+    if prompt.text().is_empty() || matches!(prompt.kind, PromptKind::SaveAs { .. }) {
+      return true;
+    }
+    match suggestions.into_iter().nth(prompt.choice) {
+      Some(suggestion) => {
+        *prompt.text_mut() = suggestion.text;
+        true
+      },
+      None => {
+        prompt.error = Some(format!("Nothing is named {}", prompt.text()));
+        false
+      }
+    }
+  }
+
+  /// Takes the suggestion and makes a place for another key after it.
+  fn add_key(&mut self) {
+    if !self.take_suggestion() {
+      return;
+    }
+    if let Some(prompt) = &mut self.prompt {
+      let mut keys = prompt.keys();
+      if prompt.current + 1 == prompt.parts.len() {
+        // Is it possible to add anything at all?
+        let other = ["F23", "F24"].iter().find(|k| !keys.iter().any(|k2| k2 == *k));
+        keys.extend(other.map(|k| k.to_string()));
+      }
+      match parse_code_keys(&keys, &self.modifiers) {
+        Ok(_) => prompt.go(1),
+        Err(error) => prompt.error = Some(error)
+      }
+    }
+  }
+
+  /// The keys of the code, with the selected suggestion instead of what is
+  /// typed.
+  fn chosen_keys(&self) -> Vec<String> {
+    match &self.prompt {
+      None => vec![],
+      Some(prompt) => {
+        let mut parts = prompt.parts.clone();
+        if let Some(suggestion) = self.suggestions().into_iter().nth(prompt.choice) {
+          parts[prompt.current] = suggestion.text;
+        }
+        parts.retain(|p| !p.is_empty());
+        parts
+      }
+    }
+  }
+
+  /// If there are modifiers after another key, the first of those, and the keys
+  /// in the usual order.
+  fn swapped_keys(&self) -> Option<(String, Vec<String>)> {
+    if self.prompt.as_ref().map(|p| p.kind) != Some(PromptKind::Code) {
+      return None;
+    }
+    let is_modifier = |name: &String| match parse_modifier_name(name) {
+      Ok(Modifier::Key(key)) => is_modifier(&key),
+      Ok(Modifier::Alias(_)) => true,
+      Err(_) => false
+    };
+    let keys = self.chosen_keys();
+    let first = keys.iter().skip_while(|k| is_modifier(k)).find(|k| is_modifier(k))?.clone();
+    let (mut modifiers, others): (Vec<String>, Vec<String>) = keys.into_iter().partition(is_modifier);
+    modifiers.extend(others);
+    Some((first, modifiers))
+  }
+
   fn accept_prompt(&mut self) {
     if let Some(prompt) = self.prompt.take() {
       let result = match prompt.kind {
-        PromptKind::Code => self.accept_code(&prompt.text),
-        PromptKind::Modifier => self.accept_modifier(&prompt.text),
-        PromptKind::FindKey => self.accept_key(&prompt.text),
-        PromptKind::SaveAs { then_quit } => self.accept_path(&prompt.text, then_quit)
+        PromptKind::Code => self.accept_code(&prompt.keys()),
+        PromptKind::Modifier => self.accept_modifier(prompt.text()),
+        PromptKind::FindKey => self.accept_key(prompt.text()),
+        PromptKind::SaveAs { then_quit } => self.accept_path(prompt.text(), then_quit)
       };
       if let Err(error) = result {
         self.prompt = Some(Prompt { error: Some(error), ..prompt });
@@ -476,16 +628,16 @@ impl Editor {
     }
   }
 
-  fn accept_code(&mut self, text: &str) -> Result<(), String> {
-    if text.is_empty() {
+  fn accept_code(&mut self, keys: &[String]) -> Result<(), String> {
+    if keys.is_empty() {
       self.clear_key();
       return Ok(());
     }
+    let code = parse_code_keys(keys, &self.modifiers)?;
     // Leaving a mapping as it is should not copy it to other modifiers
-    if text == self.layout().code_text(&self.modifiers, self.key()) {
+    if parse_code(&self.layout().code_text(&self.modifiers, self.key()), &self.modifiers).as_ref() == Ok(&code) {
       return Ok(());
     }
-    let code = parse_code(text, &self.modifiers)?;
     let (layout, notes) = self.layout().set(&self.modifiers, self.key(), &code)?;
     self.change(layout);
     self.message = notes.join(" ");
@@ -562,29 +714,69 @@ impl Editor {
     Ok(())
   }
 
-  /// Names that complete the last part of what is being typed.
-  fn suggestions(&self) -> Vec<String> {
+  /// What the part being typed can stand for, with the most likely first.
+  fn suggestions(&self) -> Vec<Suggestion> {
     let prompt = match &self.prompt {
       Some(prompt) if !matches!(prompt.kind, PromptKind::SaveAs { .. }) => prompt,
       _ => return vec![]
     };
-    let part = prompt.text.rsplit('+').next().unwrap_or("").trim().to_uppercase();
-    let is_code = prompt.kind == PromptKind::Code;
-    if part.starts_with('@') {
-      let names: Vec<String> = if is_code && prompt.text.contains('+') || is_code && !self.modifiers.is_empty() {
-        self.modifiers.iter().map(modifier_name).filter(|n| n.starts_with('@')).collect()
-      } else {
-        self.layout().aliases().into_iter().map(|(name, _)| name).collect()
-      };
-      return names.into_iter().filter(|n| n.to_uppercase().starts_with(&part)).collect();
-    }
-    if part.len() < 2 {
+    let typed = if prompt.text() == " " { "space" } else { prompt.text().trim() };
+    if typed.is_empty() {
       return vec![];
     }
-    let mut names: Vec<String> = crate::key_codes::get_all_keyboard_key_codes().iter().map(key_name)
-      .filter(|n| n.contains(&part)).collect();
-    names.sort_by_key(|n| (!n.starts_with(&part), n.len()));
-    names
+    let part = typed.to_uppercase();
+    let is_char = typed.chars().count() == 1;
+    let is_whole_code = prompt.kind == PromptKind::Code && prompt.keys().len() == 1;
+
+    // Lower ranks come first
+    let mut names: Vec<(usize, String)> = vec![];
+    if is_char && typed.chars().all(|ch| CHAR_ACCESS_MAP.contains_key(&ch)) {
+      names.push((0, typed.to_string()));
+    }
+    if is_whole_code && "NONE".starts_with(&part) {
+      names.push((if part == "NONE" { 0 } else { 5 }, "none".to_string()));
+    }
+
+    let can_make_alias = is_whole_code && self.modifiers.iter().all(|m| matches!(m, Modifier::Key(_)));
+    let aliases = self.layout().aliases();
+    for (name, _) in &aliases {
+      let is_held = prompt.kind == PromptKind::Code && self.modifiers.contains(&Modifier::Alias(name.clone()));
+      if is_held || can_make_alias || prompt.kind == PromptKind::Modifier {
+        let upper = name.to_uppercase();
+        if upper == part {
+          names.push((0, name.clone()));
+        }
+        else if upper.starts_with(&part) || upper[1 ..].starts_with(&part) {
+          // With @shift held, typing another shift would only release it
+          names.push((if is_held { 1 } else { 4 }, name.clone()));
+        }
+      }
+    }
+
+    for key in crate::key_codes::get_all_keyboard_key_codes() {
+      let name = key_name(&key);
+      let is_common = find_view(key) != OTHER_VIEW;
+      let has_other_name = OTHER_NAMES.iter().any(|(other, k)| *k == key && other.to_uppercase().starts_with(&part));
+      let rank = if name == part {
+        // The character is already there
+        if is_char { continue; }
+        0
+      }
+      else if has_other_name && !is_char { 2 }
+      else if is_common && name.starts_with(&part) { 3 }
+      else if is_common && name.contains(&part) && !is_char { 5 }
+      else if name.starts_with(&part) { 6 }
+      else if name.contains(&part) && !is_char { 7 }
+      else { continue };
+      names.push((rank, name));
+    }
+    names.sort_by_key(|(rank, name)| (*rank, name.len()));
+
+    let is_new_alias = can_make_alias && check_alias_name(typed).is_ok() && typed.starts_with('@')
+      && !aliases.iter().any(|(name, _)| name == typed);
+    names.into_iter().map(|(_, text)| Suggestion { text, is_new_alias: false })
+      .chain(if is_new_alias { Some(Suggestion { text: typed.to_string(), is_new_alias }) } else { None })
+      .collect()
   }
 
   // Output
@@ -610,12 +802,21 @@ impl Editor {
     screen.put(0, y, &format!("You are viewing the layer with {}", layer), BOLD);
     // Besides the list, the grid and the details, 6 lines are always there
     let max_height = height - MIN_GRID_HEIGHT - DETAILS_HEIGHT - 6;
-    y += 1 + self.draw_modifiers(&mut screen, y + 1, max_height);
+    let modifiers_height = self.modifiers_height(width).min(max_height);
+    // Blank lines between the sections, as far as there is room
+    let num_blank = (max_height - modifiers_height).min(3);
+    let blank = |when: usize| if num_blank >= when { 1 } else { 0 };
+    let (blank_1, blank_2, blank_3) = (blank(2), blank(1), blank(3));
+    y += 1 + blank_1;
+    self.draw_modifiers(&mut screen, y, modifiers_height);
+    y += modifiers_height;
     screen.put(0, y, "Select and deselect modifiers above to view a different layer (arrows, Space)", PLAIN);
-    screen.put(0, y + 1, "Select region of keyboard to edit (arrows):", BOLD);
-    self.draw_views(&mut screen, y + 2);
+    y += 1 + blank_2;
+    screen.put(0, y, "Select region of keyboard to edit (arrows):", BOLD);
+    self.draw_views(&mut screen, y + 1);
+    y += 2 + blank_3;
     let details = height - 1 - DETAILS_HEIGHT;
-    self.draw_keys(&mut screen, y + 3, details - (y + 3));
+    self.draw_keys(&mut screen, y, details - y);
     match &self.prompt {
       Some(prompt) => self.draw_prompt(&mut screen, prompt, details),
       None => self.draw_details(&mut screen, details)
@@ -624,35 +825,40 @@ impl Editor {
     screen
   }
 
-  fn draw_modifiers(&self, screen: &mut Screen, top: usize, max_height: usize) -> usize {
+  /// The list of modifiers, and the place of each one.
+  fn place_modifiers(&self, width: usize) -> Vec<(String, usize, usize)> {
     const INDENT: usize = 2;
-    let mut texts: Vec<String> = self.modifier_items().iter().map(|m| {
-      format!("[{}] {}", if self.modifiers.contains(m) { "x" } else { " " }, modifier_name(m))
-    }).collect();
-    texts.push("other...".to_string());
+    let texts = self.modifier_items().into_iter().map(|m| {
+      format!("[{}] {}", if self.modifiers.contains(&m) { "x" } else { " " }, modifier_name(&m))
+    }).chain(Some("other...".to_string()));
 
-    let mut positions = vec![];
     let (mut x, mut y) = (INDENT, 0);
-    for text in &texts {
+    texts.map(|text| {
       let len = text.chars().count();
-      if x > INDENT && x + len > screen.width {
+      if x > INDENT && x + len > width {
         x = INDENT;
         y += 1;
       }
-      positions.push((x, y));
+      let place = (text, x, y);
       x += len + 2;
-    }
-    let height = (y + 1).min(max_height);
-    let scroll = (positions[self.modifier_cursor].1 + 1).saturating_sub(height);
+      place
+    }).collect()
+  }
 
-    for (i, (text, (x, y))) in texts.iter().zip(positions).enumerate() {
+  fn modifiers_height(&self, width: usize) -> usize {
+    self.place_modifiers(width).last().map_or(0, |(_, _, y)| y + 1)
+  }
+
+  fn draw_modifiers(&self, screen: &mut Screen, top: usize, height: usize) {
+    let places = self.place_modifiers(screen.width);
+    let scroll = (places[self.modifier_cursor].2 + 1).saturating_sub(height);
+    for (i, (text, x, y)) in places.into_iter().enumerate() {
       if y >= scroll && y < scroll + height {
         let is_on = text.starts_with("[x]");
         let is_selected = self.focus == Focus::Modifiers && i == self.modifier_cursor;
-        screen.put(x, top + y - scroll, text, Style { bold: is_on, dim: false, reverse: is_selected });
+        screen.put(x, top + y - scroll, &text, Style { bold: is_on, dim: false, reverse: is_selected });
       }
     }
-    height
   }
 
   fn draw_views(&self, screen: &mut Screen, y: usize) {
@@ -807,37 +1013,54 @@ impl Editor {
       PromptKind::SaveAs { .. } => "Save as: ".to_string()
     };
     let x = screen.put(0, y, &label, BOLD);
+    // The cursor comes after the part being typed
+    let before = prompt.parts[..= prompt.current].join("+");
+    let after: String = prompt.parts[prompt.current + 1 ..].iter().map(|p| format!("+{}", p)).collect();
     // Show the end of a long text
     let room = screen.width.saturating_sub(x + 1);
-    let skip = prompt.text.chars().count().saturating_sub(room);
-    let text: String = prompt.text.chars().skip(skip).collect();
-    let x = screen.put(x, y, &text, PLAIN);
+    let skip = before.chars().count().saturating_sub(room);
+    let x = screen.put(x, y, &before.chars().skip(skip).collect::<String>(), PLAIN);
+    screen.put(x, y, &after, PLAIN);
     screen.cursor = Some((x.min(screen.width - 1), y));
 
+    let keys = self.chosen_keys();
     let hint = match (&prompt.error, prompt.kind) {
       (Some(error), _) => error.clone(),
-      (None, PromptKind::Code) if prompt.text.is_empty() => {
-        "e.g.  a  A  <  left  ctrl+left  none (does nothing)  @name (a modifier).  Empty: no mapping".to_string()
+      (None, PromptKind::SaveAs { .. }) => String::new(),
+      (None, PromptKind::Code) if keys.is_empty() => {
+        "e.g.  a  A  <  left  ctrl+left  none (does nothing).  Empty: no mapping".to_string()
       },
-      (None, PromptKind::Code) if is_waiting_for_key(&prompt.text) => {
-        "Type another key. All the keys are pressed together.".to_string()
-      },
-      (None, PromptKind::Code) => match parse_code(&prompt.text, &self.modifiers) {
+      (None, PromptKind::Code) => match parse_code_keys(&keys, &self.modifiers) {
+        Ok(Code::Alias(name)) => format!("= turns on the modifier {}", name),
         Ok(code) => format!("= {}", describe_code(&code)),
         Err(error) => error
       },
-      (None, PromptKind::SaveAs { .. }) => String::new(),
       (None, _) => "e.g.  capslock  f13  mute  space".to_string()
     };
-    screen.put(2, y + 1, &hint, if prompt.error.is_some() { BOLD } else { PLAIN });
+    let x = screen.put(2, y + 1, &hint, if prompt.error.is_some() { BOLD } else { PLAIN });
+    if let (None, Some((modifier, _))) = (&prompt.error, self.swapped_keys()) {
+      screen.put(x + 3, y + 1, &format!("Swap to put {} first: F3", modifier), BOLD);
+    }
 
-    let mut x = 2;
-    for (i, name) in self.suggestions().iter().enumerate() {
-      let name = if i == 0 { format!("→ {}", name) } else { name.clone() };
-      if x + name.chars().count() > screen.width {
+    let suggestions: Vec<String> = self.suggestions().into_iter()
+      .map(|s| if s.is_new_alias { format!("{} (new modifier)", s.text) } else { s.text }).collect();
+    if prompt.text().is_empty() && prompt.kind == PromptKind::Code && !keys.is_empty() {
+      screen.put(2, y + 2, "Type another key. All the keys are pressed together.", PLAIN);
+    }
+    // Leave out the first ones if the selected one would not fit otherwise
+    let room = screen.width - 2;
+    let width = |names: &[String]| names.iter().map(|n| n.chars().count() + 2).sum::<usize>();
+    let mut first = 0;
+    while first < prompt.choice && width(&suggestions[first ..= prompt.choice]) > room {
+      first += 1;
+    }
+    let mut x = 1;
+    for (i, name) in suggestions.iter().enumerate().skip(first) {
+      if x + name.chars().count() + 2 > screen.width {
         break;
       }
-      x = screen.put(x, y + 2, &name, if i == 0 { PLAIN } else { DIM }) + 2;
+      let style = Style { reverse: i == prompt.choice, ..PLAIN };
+      x = screen.put(x, y + 2, &format!(" {} ", name), style);
     }
   }
 
@@ -853,9 +1076,9 @@ impl Editor {
     }
     else if let Some(prompt) = &self.prompt {
       match prompt.kind {
-        PromptKind::Code => "Enter OK | Tab Add another key | → Complete the name | Esc Cancel",
+        PromptKind::Code => "Enter OK | Tab Add another key | ↑↓ Choose | ←→ Add before or after | Esc Cancel",
         PromptKind::SaveAs { .. } => "Enter Save | Esc Cancel",
-        _ => "Enter OK | → Complete the name | Esc Cancel"
+        _ => "Enter OK | ↑↓ Choose | Esc Cancel"
       }
     }
     else {
@@ -869,17 +1092,6 @@ impl Editor {
     let style = if self.is_quitting || !self.message.is_empty() { BOLD } else { DIM };
     screen.put(0, y, bar, style);
   }
-}
-
-/// Whether the text ends with a `+` that separates it from the next key.
-fn is_waiting_for_key(text: &str) -> bool {
-  text.len() > 1 && text.ends_with('+') && !text.ends_with("++")
-}
-
-/// Replaces the last key in the text.
-fn complete(text: &mut String, name: &str) {
-  text.truncate(text.rfind('+').map_or(0, |i| i + 1));
-  text.push_str(name);
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -1202,7 +1414,7 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
           editor.selected[editor.view] = key;
           if let Cell::Mapped { .. } = editor.layout().cell(&editor.modifiers, key) {
             press(&mut editor, Key::Enter);
-            let text = editor.prompt.as_ref().unwrap().text.clone();
+            let text = editor.prompt.as_ref().unwrap().parts.join("+");
             assert!(text.is_empty() || parse_code(&text, &editor.modifiers).is_ok(), "{}: {}", name, text);
             press(&mut editor, if text.is_empty() { Key::Esc } else { Key::Enter });
             assert!(editor.prompt.is_none());
@@ -1338,21 +1550,156 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     editor.draw(0, 0);
   }
 
+  fn typed(editor: &Editor) -> String {
+    editor.prompt.as_ref().unwrap().parts.join("+")
+  }
+
+  fn suggested(editor: &Editor) -> Vec<String> {
+    editor.suggestions().into_iter().map(|s| s.text).collect()
+  }
+
   #[test]
   fn tab_adds_another_key() {
     let mut editor = editor(None);
     type_text(&mut editor, "rightsh");
     press(&mut editor, Key::Tab);
-    assert_eq!(editor.prompt.as_ref().unwrap().text, "RIGHTSHIFT+");
+    assert_eq!(typed(&editor), "RIGHTSHIFT+");
     assert_shows(&editor, "Type another key");
     // Nothing to separate yet
     press(&mut editor, Key::Tab);
-    type_text(&mut editor, "ctrl");
-    press(&mut editor, Key::Tab);
-    type_text(&mut editor, "left");
+    type_text(&mut editor, "ctrl+left");
     press(&mut editor, Key::Enter);
     assert_eq!(editor.layout().entry_text(0), r#"{ "from": "Q", "to": ["RIGHTSHIFT", "LEFTCTRL", "LEFT"] }"#);
     assert_shows(&editor, "pressing Q types RIGHTSHIFT+LEFTCTRL+LEFT");
+  }
+
+  #[test]
+  fn tab_and_enter_take_only_suggestions() {
+    let mut editor = editor(None);
+    // `shift` could be used as it is, but it isn't one of the suggestions
+    type_text(&mut editor, "o");
+    press(&mut editor, Key::Tab);
+    type_text(&mut editor, "shift");
+    press(&mut editor, Key::Tab);
+    assert_eq!(typed(&editor), "o+LEFTSHIFT+");
+    press(&mut editor, Key::Esc);
+
+    for text in ["nonsense", "@ b"] {
+      type_text(&mut editor, text);
+      for key in [Key::Tab, Key::Left, Key::Right, Key::Enter] {
+        press(&mut editor, key);
+        assert_eq!(typed(&editor), text);
+        assert_shows(&editor, "Nothing is named");
+      }
+      press(&mut editor, Key::Esc);
+    }
+    // Nothing can follow these
+    for text in ["<", "none", "@shift", "@new"] {
+      type_text(&mut editor, text);
+      press(&mut editor, Key::Tab);
+      assert_eq!(typed(&editor), text);
+      assert!(editor.prompt.as_ref().unwrap().error.is_some());
+      press(&mut editor, Key::Esc);
+    }
+    assert!(!editor.is_modified());
+  }
+
+  #[test]
+  fn steps_through_the_suggestions() {
+    let mut editor = editor(None);
+    type_text(&mut editor, "shi");
+    assert_eq!(suggested(&editor)[.. 3], ["LEFTSHIFT", "@shift", "RIGHTSHIFT"]);
+    press(&mut editor, Key::Down);
+    press(&mut editor, Key::Down);
+    assert_shows(&editor, "= RIGHTSHIFT");
+    press(&mut editor, Key::Tab);
+    assert_eq!(typed(&editor), "RIGHTSHIFT+");
+    // Around the end, and with the selected one always in view
+    type_text(&mut editor, "a");
+    press(&mut editor, Key::Up);
+    let last = suggested(&editor).pop().unwrap();
+    assert_shows(&editor, &format!(" {}", last));
+    press(&mut editor, Key::Enter);
+    assert!(editor.layout().entry_text(0).contains(&last));
+  }
+
+  #[test]
+  fn suggests_aliases_where_they_can_be_used() {
+    let mut editor = editor(Some("super-dvorak"));
+    select(&mut editor, &[], F1);
+    type_text(&mut editor, "symb");
+    assert_eq!(suggested(&editor), ["@symbol"]);
+    press(&mut editor, Key::Esc);
+    // Only a new name is marked as new
+    type_text(&mut editor, "@symbo");
+    assert_eq!(suggested(&editor), ["@symbol", "@symbo"]);
+    assert_shows(&editor, " @symbo (new modifier)");
+    press(&mut editor, Key::Esc);
+
+    // As part of a code, only the modifiers that are held
+    select(&mut editor, &["@shift"], F1);
+    type_text(&mut editor, "symb");
+    assert!(suggested(&editor).is_empty());
+    press(&mut editor, Key::Esc);
+    type_text(&mut editor, "shift+left");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, r#""to": ["@shift", "LEFT"]"#);
+  }
+
+  #[test]
+  fn arrows_move_between_the_keys() {
+    let mut editor = editor(None);
+    type_text(&mut editor, "o");
+    press(&mut editor, Key::Tab);
+    press(&mut editor, Key::Left);
+    assert_eq!(typed(&editor), "+o");
+    press(&mut editor, Key::Left);
+    assert_eq!(typed(&editor), "+o");
+    type_text(&mut editor, "ctrl");
+    press(&mut editor, Key::Right);
+    assert_eq!(typed(&editor), "LEFTCTRL++o");
+    type_text(&mut editor, "alt");
+    press(&mut editor, Key::Left);
+    assert_eq!(typed(&editor), "LEFTCTRL++LEFTALT+o");
+    for _ in 0 .. 3 {
+      press(&mut editor, Key::Right);
+    }
+    assert_eq!(typed(&editor), "LEFTCTRL+LEFTALT+o+");
+    // Goes on with the key before
+    press(&mut editor, Key::Backspace);
+    press(&mut editor, Key::Backspace);
+    type_text(&mut editor, "p");
+    press(&mut editor, Key::Enter);
+    assert_eq!(editor.layout().entry_text(0), r#"{ "from": "Q", "to": ["LEFTCTRL", "LEFTALT", "P"] }"#);
+  }
+
+  #[test]
+  fn offers_to_put_the_modifiers_first() {
+    let mut editor = editor(None);
+    type_text(&mut editor, "o+shift");
+    assert_shows(&editor, "= O+LEFTSHIFT   Swap to put LEFTSHIFT first: F3");
+    press(&mut editor, Key::F(3));
+    assert_eq!(typed(&editor), "LEFTSHIFT+o");
+    assert!(!lines(&editor).join("").contains("Swap"));
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "pressing Q types LEFTSHIFT+O");
+    // The other order is allowed
+    type_text(&mut editor, "o+shift");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "pressing Q types O+LEFTSHIFT");
+  }
+
+  #[test]
+  fn separates_the_sections_if_there_is_room() {
+    let editor = editor(None);
+    let is_blank = |height: usize| -> Vec<usize> {
+      let screen = editor.draw(MIN_WIDTH, height);
+      (0 .. 12).filter(|y| screen.row(*y).iter().all(|(ch, _)| *ch == ' ')).collect()
+    };
+    assert_eq!(is_blank(24), Vec::<usize>::new());
+    assert_eq!(is_blank(25), vec![5]);
+    assert_eq!(is_blank(27), vec![2, 6, 9]);
+    assert_eq!(is_blank(60), vec![2, 6, 9]);
   }
 
   #[test]
