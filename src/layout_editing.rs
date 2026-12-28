@@ -700,7 +700,7 @@ pub fn parse_code_keys<S: AsRef<str>>(keys: &[S], held: &[Modifier]) -> Result<C
     let modifier = if name.starts_with('@') {
       let alias = Modifier::Alias(name.to_string());
       if !held.contains(&alias) {
-        return Err(format!("{} can only be used here if it is one of the modifiers above", name));
+        return Err(explain_alias_use(name, held));
       }
       alias
     } else {
@@ -722,7 +722,11 @@ pub fn parse_code_keys<S: AsRef<str>>(keys: &[S], held: &[Modifier]) -> Result<C
   }
 
   if last.starts_with('@') && last != "@" {
-    return Err(format!("{} can't come last", last));
+    return Err(if held.contains(&Modifier::Alias(last.to_string())) {
+      format!("{} can't come last", last)
+    } else {
+      explain_alias_use(last, held)
+    });
   }
   let (needs_shift, key) = parse_key(last)?;
   let shift = find_modifier(held, LEFTSHIFT);
@@ -734,6 +738,18 @@ pub fn parse_code_keys<S: AsRef<str>>(keys: &[S], held: &[Modifier]) -> Result<C
     return Err(format!("{} is there twice", key_name(&key)));
   }
   Ok(Code::Keys(f::SingleToKeys { initial: modifiers, terminal: f::SingleTerminalToKey::Physical(key) }))
+}
+
+/// Why an alias that is not held can't be combined with other keys.
+fn explain_alias_use(name: &str, held: &[Modifier]) -> String {
+  let mut res = format!("{0} can only be used as a modifier in a layer selected by {0}.", name);
+  // An alias can only be made from real keys
+  if held.iter().all(|m| matches!(m, Modifier::Key(_))) {
+    let plain = name.trim_start_matches('@');
+    let article = if plain.to_lowercase().starts_with(&['a', 'e', 'i', 'o', 'u'][..]) { "an" } else { "a" };
+    res.push_str(&format!(" Leave {} by itself to turn this into {} {} key.", name, article, plain));
+  }
+  res
 }
 
 /// Splits at each `+`, except one that is itself the last key.
@@ -1015,6 +1031,18 @@ mod tests {
     for shift in [CAPSLOCK, LEFTSHIFT, RIGHTSHIFT] {
       assert_eq!(run(&layout, &[P(shift), P(A)]).last(), Some(&P(B)), "{:?}", shift);
     }
+  }
+
+  #[test]
+  fn explains_where_an_alias_can_be_used() {
+    let error = |text: &str, held: &[&str]| parse_code(text, &mods(held)).unwrap_err();
+    let expected = "@shift can only be used as a modifier in a layer selected by @shift. Leave @shift by itself to turn this into a shift key.";
+    assert_eq!(error("@shift+a", &[]), expected);
+    assert_eq!(error("a+@shift", &["CAPSLOCK"]), expected);
+    assert!(error("@alt+a", &[]).ends_with("into an alt key."));
+    // By itself, it is not possible here either
+    assert_eq!(error("@shift+a", &["@ctrl"]), "@shift can only be used as a modifier in a layer selected by @shift.");
+    assert_eq!(error("a+@shift", &["@shift"]), "@shift can't come last");
   }
 
   #[test]

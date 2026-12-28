@@ -542,6 +542,7 @@ impl Editor {
   /// an error and returns false.
   fn take_suggestion(&mut self) -> bool {
     let suggestions = self.suggestions();
+    let aliases = self.layout().aliases();
     let prompt = match &mut self.prompt {
       Some(prompt) => prompt,
       None => return false
@@ -555,7 +556,12 @@ impl Editor {
         true
       },
       None => {
-        prompt.error = Some(format!("Nothing is named {}", prompt.text()));
+        // An alias that exists is only left out if it can't be used here
+        let is_alias = aliases.iter().any(|(name, _)| name == prompt.text());
+        prompt.error = match parse_code_keys(&prompt.keys(), &self.modifiers) {
+          Err(error) if is_alias => Some(error),
+          _ => Some(format!("Nothing is named {}", prompt.text()))
+        };
         false
       }
     }
@@ -1037,9 +1043,18 @@ impl Editor {
       },
       (None, _) => "e.g.  capslock  f13  mute  space".to_string()
     };
-    let x = screen.put(2, y + 1, &hint, if prompt.error.is_some() { BOLD } else { PLAIN });
+    let hint_lines = wrap(&hint, screen.width - 2);
+    let mut x = 2;
+    for (i, line) in hint_lines.iter().take(2).enumerate() {
+      x = screen.put(2, y + 1 + i, line, if prompt.error.is_some() { BOLD } else { PLAIN });
+    }
     if let (None, Some((modifier, _))) = (&prompt.error, self.swapped_keys()) {
       screen.put(x + 3, y + 1, &format!("Swap to put {} first: F3", modifier), BOLD);
+    }
+
+    if hint_lines.len() > 1 {
+      // There is no room for the suggestions
+      return;
     }
 
     let suggestions: Vec<String> = self.suggestions().into_iter()
@@ -1604,6 +1619,25 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
       press(&mut editor, Key::Esc);
     }
     assert!(!editor.is_modified());
+  }
+
+  #[test]
+  fn explains_an_alias_that_does_not_fit() {
+    let mut editor = editor(None);
+    let explanation = "layer selected by @shift. Leave";
+    type_text(&mut editor, "@shift");
+    press(&mut editor, Key::Tab);
+    assert_shows(&editor, explanation);
+    assert_shows(&editor, "shift key.");
+    press(&mut editor, Key::Esc);
+    type_text(&mut editor, "o+@shift");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, explanation);
+    // By itself, it is accepted
+    press(&mut editor, Key::Esc);
+    type_text(&mut editor, "@shift");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "pressing Q turns on the modifier @shift");
   }
 
   #[test]
