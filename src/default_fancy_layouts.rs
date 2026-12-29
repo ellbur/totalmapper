@@ -79,7 +79,7 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": "LEFTCTRL", "to": "@ctrl" },
     { "from": "RIGHTCTRL", "to": "@ctrl" },
     { "from": "CAPSLOCK", "to": "@symbol" },
-    { "from": "RIGHTALT", "to": "@symbol" },
+    { "from": "RIGHTALT", "to": [] },
     { "from": "TAB", "to": "@movement" },
     { "from": "BACKSLASH", "to": "TAB" },
     { "from": {"row": "1"}, "to": {"letters": "17531902468`"}, "repeat": "Disabled" },
@@ -123,8 +123,8 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["@symbol", "@movement", "L"], "to": "DELETE" },
     { "from": ["@symbol", "@movement", "N"], "to": ["LEFTCTRL", "BACKSPACE"] },
     { "from": ["@symbol", "@movement", "COMMA"], "to": ["LEFTCTRL", "DELETE"] },
-    { "from": ["@symbol", "@movement", "I"], "to": ["LEFTCTRL", "PAGEUP"] },
-    { "from": ["@symbol", "@movement", "K"], "to": ["LEFTCTRL", "PAGEDOWN"] },
+    { "from": ["RIGHTALT", "J"], "to": ["LEFTCTRL", "PAGEUP"] },
+    { "from": ["RIGHTALT", "L"], "to": ["LEFTCTRL", "PAGEDOWN"] },
     { "from": "GRAVE", "to": "LEFTMETA" },
     { "from": ["GRAVE", {"row": "1"}], "to": ["LEFTMETA", {"letters": "17531902468`"}], "repeat": "Disabled" },
     { "from": ["GRAVE", {"row": "Q"}], "to": ["LEFTMETA", {"letters": ";,.pyfgcrl~@"}], "repeat": "Disabled" },
@@ -345,25 +345,22 @@ mod tests {
   #[test]
   fn super_dvorak_switch_tabs() {
     use crate::events::Event::{Pressed as P, Released as R};
-    use crate::key_codes::KeyCode::{self, *};
+    use crate::key_codes::KeyCode::*;
     let previous = [P(LEFTCTRL), P(PAGEUP), R(PAGEUP), R(LEFTCTRL)];
     let next = [P(LEFTCTRL), P(PAGEDOWN), R(PAGEDOWN), R(LEFTCTRL)];
-    // Either order of CapsLock and Tab
-    assert_super_dvorak(&[P(CAPSLOCK), P(TAB), P(I), R(I), P(K), R(K), P(K), R(K), R(TAB), R(CAPSLOCK)],
+    // Right Alt itself sends nothing, because tapping Alt opens the menu bar in some programs
+    assert_super_dvorak(&[P(RIGHTALT), R(RIGHTALT)], &[]);
+    assert_super_dvorak(&[P(RIGHTALT), P(J), R(J), P(L), R(L), P(L), R(L), R(RIGHTALT)],
       &[&previous[..], &next[..], &next[..]].concat());
-    assert_super_dvorak(&[P(TAB), P(CAPSLOCK), P(I), R(I), P(K), R(K), R(CAPSLOCK), R(TAB)],
-      &[&previous[..], &next[..]].concat());
-    // Ctrl is not left held for the next movement key
-    assert_super_dvorak(&[P(TAB), P(CAPSLOCK), P(I), R(I), R(CAPSLOCK), P(U), R(U), R(TAB)],
-      &[&previous[..], &[P(PAGEUP), R(PAGEUP)]].concat());
-    // With Shift, for moving the tab
-    assert_super_dvorak(&[P(LEFTSHIFT), P(CAPSLOCK), P(TAB), P(I), R(I), P(K), R(K), R(TAB), R(CAPSLOCK), R(LEFTSHIFT)],
-      &[&[P(LEFTSHIFT)], &previous[..], &next[..], &[R(LEFTSHIFT)]].concat());
-    // The movement and symbol layers on their own are unchanged
-    assert_super_dvorak(&[P(TAB), P(I), R(I), P(K), R(K), R(TAB)], &[P(UP), R(UP), P(DOWN), R(DOWN)]);
-    assert_super_dvorak(&[P(CAPSLOCK), P(I), R(I), R(CAPSLOCK)], &[P(RIGHTBRACE), R(RIGHTBRACE)]);
-    // The keys used before, Tab+E and Tab+R, type their letters again
-    assert_super_dvorak(&[P(TAB), P(E), R(E), P(KeyCode::R), R(KeyCode::R), R(TAB)], &[P(DOT), R(DOT), P(KeyCode::P), R(KeyCode::P)]);
+    // With Shift, for moving the tab, in either order
+    let moved = [&[P(LEFTSHIFT)], &previous[..], &next[..], &[R(LEFTSHIFT)]].concat();
+    assert_super_dvorak(&[P(LEFTSHIFT), P(RIGHTALT), P(J), R(J), P(L), R(L), R(RIGHTALT), R(LEFTSHIFT)], &moved);
+    assert_super_dvorak(&[P(RIGHTALT), P(LEFTSHIFT), P(J), R(J), P(L), R(L), R(LEFTSHIFT), R(RIGHTALT)], &moved);
+    // The keys on their own are unchanged
+    assert_super_dvorak(&[P(J), R(J), P(L), R(L)], &[P(H), R(H), P(N), R(N)]);
+    // CapsLock + Tab + I and Tab + E are not used for this
+    assert!(!run_super_dvorak(&[P(CAPSLOCK), P(TAB), P(I), R(I)]).contains(&P(PAGEUP)));
+    assert!(!run_super_dvorak(&[P(TAB), P(E), R(E)]).contains(&P(PAGEUP)));
   }
 
   #[test]
@@ -374,11 +371,9 @@ mod tests {
     assert_super_dvorak(&[P(CAPSLOCK), P(TAB), P(J)], &[P(BACKSPACE)]);
     assert_super_dvorak(&[P(CAPSLOCK), P(TAB), P(J), R(J), P(J), R(J), R(TAB), R(CAPSLOCK)],
       &[P(BACKSPACE), R(BACKSPACE), P(BACKSPACE), R(BACKSPACE)]);
-    // Either order of CapsLock and Tab, or Right Alt instead of CapsLock
+    // Either order of CapsLock and Tab
     assert_super_dvorak(&[P(TAB), P(CAPSLOCK), P(J), R(J), R(CAPSLOCK), R(TAB)],
       &[P(BACKSPACE), R(BACKSPACE)]);
-    assert_super_dvorak(&[P(RIGHTALT), P(TAB), P(J), R(J), R(TAB), R(RIGHTALT)],
-      &[P(RIGHTALT), R(RIGHTALT), P(BACKSPACE), R(BACKSPACE)]);
     assert_super_dvorak(&[P(CAPSLOCK), P(TAB), P(L), R(L), R(TAB), R(CAPSLOCK)],
       &[P(DELETE), R(DELETE)]);
     assert_super_dvorak(&[P(CAPSLOCK), P(TAB), P(N), R(N), R(TAB), R(CAPSLOCK)],
