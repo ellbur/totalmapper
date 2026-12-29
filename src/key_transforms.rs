@@ -119,10 +119,12 @@ fn make_hashed_layout(layout: &Layout) -> HashedLayout {
       }
     }
     
-    for i in 0 .. mapping.to.len() {
-      for j in i+1 .. mapping.to.len() {
-        if mapping.to[i] == mapping.to[j] {
-          panic!("Duplicate key in to");
+    for to in mapping.to_before.iter().chain(Some(&mapping.to)) {
+      for i in 0 .. to.len() {
+        for j in i+1 .. to.len() {
+          if to[i] == to[j] {
+            panic!("Duplicate key in to");
+          }
         }
       }
     }
@@ -307,6 +309,29 @@ fn release_action_mappings(state: &mut State) -> Vec<Event> {
   events
 }
 
+// Presses and releases one combination of keys. Modifiers that are already
+// held stay held; any other key that is already held is pressed anew.
+fn tap(state: &mut State, combination: &[KeyCode]) -> Vec<Event> {
+  let mut events = Vec::new();
+  let mut to_release = Vec::new();
+  
+  for k in combination {
+    if state.mapped_output_keys.contains(k) || state.pass_through_keys.contains(k) {
+      if !is_action_key(k) {
+        continue;
+      }
+      events.push(Released(*k));
+      state.mapped_output_keys.retain(|k2| k2 != k);
+      state.pass_through_keys.retain(|k2| k2 != k);
+    }
+    events.push(Pressed(*k));
+    to_release.push(*k);
+  }
+  
+  events.extend(to_release.iter().rev().map(|k| Released(*k)));
+  events
+}
+
 fn add_new_mapping(state: &mut State, new_key: &KeyCode, m: &Rc<Mapping>) -> StepResult {
   let mut events: Vec<Event> = Vec::new();
   
@@ -315,7 +340,9 @@ fn add_new_mapping(state: &mut State, new_key: &KeyCode, m: &Rc<Mapping>) -> Ste
   
   pass_through_keys.retain(|&old_key| {
     if m.from.contains(&old_key) || m.to.contains(&old_key) {
-      if !m.to.contains(&old_key) {
+      // In a sequence, the keys of `from` must not affect the steps that
+      // don't mention them, so even if they are in `to`, start without them.
+      if !m.to.contains(&old_key) || (!m.to_before.is_empty() && m.from.contains(&old_key)) {
         events.push(Released(old_key));
         false
       }
@@ -337,6 +364,10 @@ fn add_new_mapping(state: &mut State, new_key: &KeyCode, m: &Rc<Mapping>) -> Ste
     else if m.absorbing.is_empty() {
       forget_absorption(state);
     }
+  }
+  
+  for combination in &m.to_before {
+    events.append(&mut tap(state, combination));
   }
   
   for new_key in &m.to {
@@ -1088,5 +1119,55 @@ mod tests {
     };
     assert_eq!(run_layout(&layout, &[Pressed(LEFTSHIFT), Pressed(B)]).last(), Some(&Pressed(Y)));
     assert_eq!(run_layout(&layout, &[Pressed(LEFTSHIFT), Pressed(A), Released(A), Pressed(B)]).last(), Some(&Pressed(Z)));
+  }
+
+  fn run(mappings: Vec<Mapping>, input: &[Event]) -> Vec<Event> {
+    let mut mapper = Mapper::for_layout(&Layout { mappings });
+    input.iter().flat_map(|ev| mapper.step(ev.clone()).events).collect()
+  }
+
+  use crate::events::Event::{Pressed as P, Released as R};
+
+  #[test]
+  fn test_sequence_holds_only_the_last_step() {
+    let ab_c = Mapping { from: vec![Q], to_before: vec![vec![A], vec![LEFTSHIFT, B]], to: vec![LEFTCTRL, C], ..Default::default() };
+    let taps = [P(A), R(A), P(LEFTSHIFT), P(B), R(B), R(LEFTSHIFT), P(LEFTCTRL), P(C)];
+    assert_eq!(run(vec![ab_c.clone()], &[P(Q)]), taps);
+    assert_eq!(run(vec![ab_c.clone()], &[P(Q), R(Q)]), [&taps[..], &[R(C), R(LEFTCTRL)]].concat());
+  }
+
+  #[test]
+  fn test_sequence_without_repeat() {
+    let dots = Mapping { from: vec![Q], to_before: vec![vec![DOT], vec![DOT]], to: vec![DOT], repeat: Repeat::Disabled, ..Default::default() };
+    let typed = [P(DOT), R(DOT), P(DOT), R(DOT), P(DOT), R(DOT)];
+    assert_eq!(run(vec![dots.clone()], &[P(Q)]), typed);
+    assert_eq!(run(vec![dots.clone()], &[P(Q), R(Q), P(Q), R(Q)]), [&typed[..], &typed[..]].concat());
+    // Physically holding the same key does not swallow a dot
+    assert_eq!(run(vec![dots], &[P(DOT), P(Q), R(Q), R(DOT)]), [&[P(DOT), R(DOT)], &typed[..]].concat());
+  }
+
+  #[test]
+  fn test_sequence_with_special_repeat() {
+    let mapping = Mapping {
+      from: vec![Q], to_before: vec![vec![A]], to: vec![B],
+      repeat: Repeat::Special { keys: vec![C], delay_ms: 180, interval_ms: 30 }, ..Default::default()
+    };
+    let res = Mapper::for_layout(&Layout { mappings: vec![mapping] }).step(P(Q));
+    assert_eq!(res.events, vec![P(A), R(A), P(B), R(B)]);
+    assert_eq!(res.repeat, ResultingRepeat::Repeating { keys: vec![C], delay_ms: 180, interval_ms: 30 });
+  }
+
+  #[test]
+  fn test_sequence_and_held_modifiers() {
+    // The Shift in `from` only applies to the steps that have it
+    let mapping = |to: &[KeyCode]| Mapping { from: vec![LEFTSHIFT, Q], to_before: vec![vec![A]], to: to.to_vec(), ..Default::default() };
+    assert_eq!(run(vec![mapping(&[LEFTSHIFT, B])], &[P(LEFTSHIFT), P(Q), R(Q), P(C), R(C), R(LEFTSHIFT)]),
+      [P(LEFTSHIFT), R(LEFTSHIFT), P(A), R(A), P(LEFTSHIFT), P(B), R(B), P(C), R(C), R(LEFTSHIFT)]);
+    assert_eq!(run(vec![mapping(&[B])], &[P(LEFTSHIFT), P(Q), R(Q), R(LEFTSHIFT)]),
+      [P(LEFTSHIFT), R(LEFTSHIFT), P(A), R(A), P(B), R(B)]);
+    // Other held modifiers apply to all of them, and are not released
+    let ctrl = Mapping { from: vec![Q], to_before: vec![vec![LEFTCTRL, A]], to: vec![B], ..Default::default() };
+    assert_eq!(run(vec![ctrl], &[P(LEFTCTRL), P(Q), R(Q), R(LEFTCTRL)]),
+      [P(LEFTCTRL), P(A), R(A), P(B), R(B), R(LEFTCTRL)]);
   }
 }

@@ -94,7 +94,7 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["@shift", {"row": "A"}], "to": {"letters": "AOEUIDHTNS@"}, "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@shift", {"row": "Z"}], "to": {"letters": "\"QJKXBMWVZ"}, "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@symbol", {"row": "Q"}], "to": {"letters": " {}% \\*][|`"}, "repeat": "Disabled" },
-    { "from": ["@symbol", "RIGHTBRACE"], "to": [] },
+    { "from": ["@symbol", "RIGHTBRACE"], "to": {"sequence": ["DOT", "DOT", "DOT"]}, "repeat": "Disabled" },
     { "from": ["@symbol", {"row": "A"}], "to": {"letters": "   = &)(/_$"}, "repeat": "Disabled" },
     { "from": ["@symbol", {"row": "Z"}], "to": {"letters": "     !+#"}, "repeat": "Disabled" },
     { "from": ["@shift", "@symbol", {"row": "Q"}], "to": ["RIGHTALT", {"letters": " ,.pyfgcrl~@"}], "absorbing": "@shift", "repeat": "Disabled" },
@@ -377,9 +377,8 @@ mod tests {
     // With Shift: question mark and the at sign
     assert_super_dvorak(&shifted(LEFTBRACE), &shifted(SLASH));
     assert_super_dvorak(&shifted(APOSTROPHE), &shifted(K2));
-    // The caret key does nothing with Shift or CapsLock, and works again afterwards
+    // The caret key does nothing with Shift, and works again afterwards
     assert_super_dvorak(&shifted(RIGHTBRACE), &tap(LEFTSHIFT));
-    assert_super_dvorak(&[P(CAPSLOCK), P(RIGHTBRACE), R(RIGHTBRACE), R(CAPSLOCK)], &[]);
     assert_super_dvorak(&[&shifted(RIGHTBRACE)[..], &tap(RIGHTBRACE)[..]].concat(),
       &[&tap(LEFTSHIFT)[..], &shifted(K6)[..]].concat());
     // Backtick and slash are on the symbol layer
@@ -398,6 +397,20 @@ mod tests {
     // Ctrl + backtick
     assert_super_dvorak(&[P(LEFTCTRL), P(CAPSLOCK), P(LEFTBRACE), R(LEFTBRACE), R(CAPSLOCK), R(LEFTCTRL)],
       &[P(LEFTCTRL), P(GRAVE), R(GRAVE), R(LEFTCTRL)]);
+  }
+
+  #[test]
+  fn super_dvorak_ellipsis() {
+    use crate::events::Event::{Pressed as P, Released as R};
+    use crate::key_codes::KeyCode::*;
+    let dots = [P(DOT), R(DOT), P(DOT), R(DOT), P(DOT), R(DOT)];
+    // It does not repeat: the last dot is released even while the key is held
+    assert_super_dvorak(&[P(CAPSLOCK), P(RIGHTBRACE)], &dots);
+    assert_super_dvorak(&[P(CAPSLOCK), P(RIGHTBRACE), R(RIGHTBRACE), P(RIGHTBRACE), R(RIGHTBRACE), R(CAPSLOCK)],
+      &[&dots[..], &dots[..]].concat());
+    // The key itself is the caret again afterwards
+    assert_super_dvorak(&[P(CAPSLOCK), P(RIGHTBRACE), R(RIGHTBRACE), R(CAPSLOCK), P(RIGHTBRACE), R(RIGHTBRACE)],
+      &[&dots[..], &[P(LEFTSHIFT), P(K6), R(K6), R(LEFTSHIFT)]].concat());
   }
 
   #[test]

@@ -58,7 +58,7 @@ mod tests {
     use KeyCode::*;
     let mut keys: Vec<KeyCode> = vec![LEFTSHIFT, RIGHTSHIFT, LEFTCTRL, LEFTALT, LEFTMETA, A, E, SPACE];
     for m in &layout.mappings {
-      for k in m.from.iter().chain(m.to.iter()).chain(m.absorbing.iter()) {
+      for k in m.from.iter().chain(m.to_before.iter().flatten()).chain(m.to.iter()).chain(m.absorbing.iter()) {
         if !keys.contains(k) {
           keys.push(*k);
         }

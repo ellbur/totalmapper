@@ -9,6 +9,7 @@ It is more flexible than tools like `xmodmap` and `xkb` in that it lets you use 
 
 * Use any key as a modifier
 * Use any number of modifiers
+* Type several keys in a row with one key
 * Write layouts in a simple JSON syntax that is easy to generate programmatically
 * Run it on any Linux platform, including Chrome OS (in developer mode)
 * Run it on X and Wayland and with all window managers and GUI frameworks
@@ -158,6 +159,7 @@ Move with the arrow keys. At the top, select the modifiers whose layer you want 
 * A character, such as `a`, `A` or `<`
 * The name of a key, such as `left` or `volumeup`
 * Several keys pressed together, with a space between them, such as `ctrl left`. Modifiers usually come first. <kbd>Tab</kbd> also adds another key, and before you type its name, <kbd>←</kbd> and <kbd>→</kbd> choose where it goes.
+* Several keys [typed one after another](#typing-several-keys-in-a-row), with <kbd>F4</kbd> between them. A `→` shows where one ends and the next begins. To remove it, press <kbd>F4</kbd> again or <kbd>Backspace</kbd>, right after it.
 * `none` to make the key do nothing
 * `@` and a name, such as `@symbol`, to make the key a modifier. See [modifier aliases](#modifier-aliases).
 
@@ -341,6 +343,25 @@ If more than one mapping matches the keys being held, the more specific one wins
 Here <kbd>Tab</kbd> + <kbd>J</kbd> gives Left, and <kbd>J</kbd> with any other key held, or on its own, gives <kbd>H</kbd>.
 
 If neither mapping is more specific, the one later in the layout wins. That is the case when both have the same `from` keys, and when each has a key that the other doesn't, such as `["TAB", "J"]` and `["CAPSLOCK", "J"]` with both <kbd>Tab</kbd> and <kbd>Caps Lock</kbd> held.
+
+### Typing several keys in a row
+
+The keys in `to` are pressed together. To type keys one after another, use `sequence`. This makes <kbd>Caps Lock</kbd> + <kbd>.</kbd> type `...`:
+
+```json
+{ "from": ["CAPSLOCK", "DOT"], "to": {"sequence": ["DOT", "DOT", "DOT"]}, "repeat": "Disabled" }
+```
+
+Each step is a key or a combination of keys, written as in an ordinary `to`. This types `Hi!`:
+
+```json
+{ "from": "F9", "to": {"sequence": [["LEFTSHIFT", "H"], "I", ["LEFTSHIFT", "1"]]}, "repeat": "Disabled" }
+```
+
+* All steps are typed as soon as you press the key. The last one stays pressed until you release the key, so if you hold it, only the last step repeats. Use `"repeat": "Disabled"` to prevent that.
+* Modifiers in `from` only apply to the steps that name them. Any other modifier that you hold, such as <kbd>Ctrl</kbd>, applies to every step.
+* `sequence` can't be combined with `row`, or used in the `keys` of a `Special` repeat.
+* The keys are sent without delays, so a program may miss some of a very long sequence.
 
 ## Shorthands
 

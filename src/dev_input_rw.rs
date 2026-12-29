@@ -257,6 +257,10 @@ impl DevInputWriter {
       input_event_data.add_i32(value);
     };
       
+    // Events up to a sync count as simultaneous, so a key that is pressed
+    // twice, as in a sequence, needs a sync in between.
+    let mut codes_since_sync: Vec<u16> = Vec::new();
+    
     for ev in evs {
       let k = match ev {
         Event::Pressed(k) => k,
@@ -269,6 +273,12 @@ impl DevInputWriter {
       };
       
       let code = (*k) as u16;
+      
+      if value == 1 && codes_since_sync.contains(&code) {
+        send_type_code_value(0, 0, 0);
+        codes_since_sync.clear();
+      }
+      codes_since_sync.push(code);
       
       send_type_code_value(1, code, value);
     }

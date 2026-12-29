@@ -141,12 +141,26 @@ fn fancy_layouts() -> Vec<f::Layout> {
           };
           mappings.push(f::Mapping::Single(f::SingleMapping {
             from: f::SingleFromKeys { modifiers: modifiers.clone(), key: COMMA },
+            to_before: vec![],
             to: f::SingleToKeys { initial, terminal },
             repeat: repeat.clone(),
             absorbing: absorbing.clone(),
             requires_fresh: requires_fresh.clone()
           }));
         }
+      }
+      for repeat in single_repeats() {
+        mappings.push(f::Mapping::Single(f::SingleMapping {
+          from: f::SingleFromKeys { modifiers: modifiers.clone(), key: COMMA },
+          to_before: vec![
+            f::SingleToKeys { initial: vec![], terminal: f::SingleTerminalToKey::Physical(DOT) },
+            f::SingleToKeys { initial: vec![alias("@shift"), f::Modifier::Key(LEFTALT)], terminal: f::SingleTerminalToKey::Physical(K3) },
+          ],
+          to: f::SingleToKeys { initial: vec![alias("@shift")], terminal: f::SingleTerminalToKey::Physical(DOT) },
+          repeat,
+          absorbing: absorbing.clone(),
+          requires_fresh: requires_fresh.clone()
+        }));
       }
       for repeat in row_repeats() {
         for row in [f::Row::USQuertyGrave, f::Row::USQuerty1, f::Row::USQuertyQ, f::Row::USQuertyA, f::Row::USQuertyZ] {
@@ -188,6 +202,7 @@ fn every_field_survives_saving() {
   for repeat in simple_repeats() {
     assert_survives_saving(s::Mapping {
       from: vec![LEFTSHIFT, TAB, W],
+      to_before: vec![vec![DOT], vec![LEFTSHIFT, K1]],
       to: vec![LEFTSHIFT, COMMA],
       repeat,
       absorbing: vec![LEFTSHIFT, TAB],
@@ -203,6 +218,7 @@ fn every_key_code_survives_saving() {
     let other = if k == A { B } else { A };
     assert_survives_saving(s::Mapping {
       from: vec![k, other],
+      to_before: vec![vec![k]],
       to: vec![other, k],
       repeat: s::Repeat::Special { keys: vec![k], delay_ms: 180, interval_ms: 30 },
       absorbing: vec![k],
@@ -233,6 +249,7 @@ fn every_key_code_survives_formatting() {
     assert_survives_formatting(&f::Layout { mappings: vec![
       f::Mapping::Single(f::SingleMapping {
         from: f::SingleFromKeys { modifiers: vec![f::Modifier::Key(k)], key: k },
+        to_before: vec![f::SingleToKeys { initial: vec![], terminal: f::SingleTerminalToKey::Physical(k) }],
         to: f::SingleToKeys { initial: vec![f::Modifier::Key(k)], terminal: f::SingleTerminalToKey::Physical(k) },
         repeat: f::SingleRepeat::Normal,
         absorbing: f::Absorbing { modifiers: vec![f::Modifier::Key(k)], except_next: vec![k] },
@@ -248,6 +265,7 @@ fn every_key_code_survives_formatting() {
 fn every_field_reaches_the_interpreted_mapping() {
   let expected = |last: KeyCode| s::Mapping {
     from: vec![LEFTSHIFT, TAB, last],
+    to_before: vec![],
     to: vec![LEFTSHIFT, LEFTALT, X],
     repeat: s::Repeat::Special { keys: vec![LEFTSHIFT, LEFTCTRL, Y], delay_ms: 180, interval_ms: 30 },
     absorbing: vec![LEFTSHIFT],
