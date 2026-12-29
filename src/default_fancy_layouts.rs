@@ -109,8 +109,6 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["@movement", "M"], "to": "PAGEDOWN" },
     { "from": ["@movement", "N"], "to": ["LEFTCTRL", "LEFT"] },
     { "from": ["@movement", "COMMA"], "to": ["LEFTCTRL", "RIGHT"] },
-    { "from": ["@movement", "E"], "to": ["LEFTCTRL", "PAGEUP"] },
-    { "from": ["@movement", "R"], "to": ["LEFTCTRL", "PAGEDOWN"] },
     { "from": ["@movement", "O"], "to": "TAB" },
     { "from": ["@shift", "@movement", "O"], "to": ["@shift", "TAB"] },
     { "from": ["@movement", "Y"], "to": ["LEFTSHIFT", "TAB"] },
@@ -125,6 +123,8 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["@symbol", "@movement", "L"], "to": "DELETE" },
     { "from": ["@symbol", "@movement", "N"], "to": ["LEFTCTRL", "BACKSPACE"] },
     { "from": ["@symbol", "@movement", "COMMA"], "to": ["LEFTCTRL", "DELETE"] },
+    { "from": ["@symbol", "@movement", "I"], "to": ["LEFTCTRL", "PAGEUP"] },
+    { "from": ["@symbol", "@movement", "K"], "to": ["LEFTCTRL", "PAGEDOWN"] },
     { "from": "GRAVE", "to": "LEFTMETA" },
     { "from": ["GRAVE", {"row": "1"}], "to": ["LEFTMETA", {"letters": "17531902468`"}], "repeat": "Disabled" },
     { "from": ["GRAVE", {"row": "Q"}], "to": ["LEFTMETA", {"letters": ";,.pyfgcrl~@"}], "repeat": "Disabled" },
@@ -344,20 +344,26 @@ mod tests {
 
   #[test]
   fn super_dvorak_switch_tabs() {
-    use crate::events::Event::{Pressed, Released};
-    use crate::key_codes::KeyCode::*;
-    let previous = [Pressed(LEFTCTRL), Pressed(PAGEUP), Released(PAGEUP), Released(LEFTCTRL)];
-    let next = [Pressed(LEFTCTRL), Pressed(PAGEDOWN), Released(PAGEDOWN), Released(LEFTCTRL)];
-    assert_super_dvorak(&[Pressed(TAB), Pressed(E), Released(E), Pressed(R), Released(R), Pressed(R), Released(R), Released(TAB)],
+    use crate::events::Event::{Pressed as P, Released as R};
+    use crate::key_codes::KeyCode::{self, *};
+    let previous = [P(LEFTCTRL), P(PAGEUP), R(PAGEUP), R(LEFTCTRL)];
+    let next = [P(LEFTCTRL), P(PAGEDOWN), R(PAGEDOWN), R(LEFTCTRL)];
+    // Either order of CapsLock and Tab
+    assert_super_dvorak(&[P(CAPSLOCK), P(TAB), P(I), R(I), P(K), R(K), P(K), R(K), R(TAB), R(CAPSLOCK)],
       &[&previous[..], &next[..], &next[..]].concat());
+    assert_super_dvorak(&[P(TAB), P(CAPSLOCK), P(I), R(I), P(K), R(K), R(CAPSLOCK), R(TAB)],
+      &[&previous[..], &next[..]].concat());
     // Ctrl is not left held for the next movement key
-    assert_super_dvorak(&[Pressed(TAB), Pressed(E), Released(E), Pressed(U), Released(U), Released(TAB)],
-      &[&previous[..], &[Pressed(PAGEUP), Released(PAGEUP)]].concat());
+    assert_super_dvorak(&[P(TAB), P(CAPSLOCK), P(I), R(I), R(CAPSLOCK), P(U), R(U), R(TAB)],
+      &[&previous[..], &[P(PAGEUP), R(PAGEUP)]].concat());
     // With Shift, for moving the tab
-    assert_super_dvorak(&[Pressed(LEFTSHIFT), Pressed(TAB), Pressed(E), Released(E), Pressed(R), Released(R), Released(TAB), Released(LEFTSHIFT)],
-      &[&[Pressed(LEFTSHIFT)], &previous[..], &next[..], &[Released(LEFTSHIFT)]].concat());
-    // The keys on their own are unchanged
-    assert_super_dvorak(&[Pressed(E), Released(E), Pressed(R), Released(R)], &[Pressed(DOT), Released(DOT), Pressed(P), Released(P)]);
+    assert_super_dvorak(&[P(LEFTSHIFT), P(CAPSLOCK), P(TAB), P(I), R(I), P(K), R(K), R(TAB), R(CAPSLOCK), R(LEFTSHIFT)],
+      &[&[P(LEFTSHIFT)], &previous[..], &next[..], &[R(LEFTSHIFT)]].concat());
+    // The movement and symbol layers on their own are unchanged
+    assert_super_dvorak(&[P(TAB), P(I), R(I), P(K), R(K), R(TAB)], &[P(UP), R(UP), P(DOWN), R(DOWN)]);
+    assert_super_dvorak(&[P(CAPSLOCK), P(I), R(I), R(CAPSLOCK)], &[P(RIGHTBRACE), R(RIGHTBRACE)]);
+    // The keys used before, Tab+E and Tab+R, type their letters again
+    assert_super_dvorak(&[P(TAB), P(E), R(E), P(KeyCode::R), R(KeyCode::R), R(TAB)], &[P(DOT), R(DOT), P(KeyCode::P), R(KeyCode::P)]);
   }
 
   #[test]
