@@ -16,8 +16,8 @@ use crate::keys::KeyCode::{self, *};
 use crate::char_production_map::CHAR_ACCESS_MAP;
 use crate::layout_drawing::{is_modifier, key_name, label_action, short_name, Action, KEY_CHARS, ROWS};
 use crate::layout_editing::{
-  check_alias_name, describe_code, modifier_name, parse_code, parse_code_keys, parse_modifier_name, split_code, Cell, Code,
-  EditableLayout, EMPTY_LAYOUT, OTHER_NAMES
+  check_alias_name, describe_code, modifier_name, parse_code, parse_code_keys, parse_modifier_name, parse_step, split_code, Cell, Code,
+  EditableLayout, DIVIDER, EMPTY_LAYOUT, OTHER_NAMES
 };
 
 const MIN_WIDTH: usize = 80;
@@ -130,10 +130,10 @@ enum PromptKind {
 
 struct Prompt {
   kind: PromptKind,
-  /// The keys of a code. Other prompts always have one part. An empty part is
-  /// a place to add a key.
+  /// The keys of a code, with a `DIVIDER` between the steps of a sequence.
+  /// Other prompts always have one part. An empty part is a place to add a key.
   parts: Vec<String>,
-  /// The part being typed
+  /// The part being typed. Never a `DIVIDER`
   current: usize,
   /// The selected suggestion
   choice: usize,
@@ -153,7 +153,31 @@ impl Prompt {
 
   /// Without the empty part.
   fn keys(&self) -> Vec<String> {
-    self.parts.iter().filter(|p| !p.is_empty()).cloned().collect()
+    join_steps(split_steps(&self.parts))
+  }
+
+  /// The keys of the step being typed, without the empty part.
+  fn step(&self) -> Vec<String> {
+    let start = self.parts[.. self.current].iter().rposition(|p| p == DIVIDER).map_or(0, |i| i + 1);
+    self.parts[start ..].iter().take_while(|p| *p != DIVIDER).filter(|p| !p.is_empty()).cloned().collect()
+  }
+
+  fn is_divider(&self, i: usize) -> bool {
+    self.parts.get(i).map_or(false, |p| p == DIVIDER)
+  }
+
+  /// The divider next to the cursor. The cursor is after the current part.
+  fn near_divider(&self) -> Option<usize> {
+    let before = self.current.checked_sub(1).filter(|_| self.text().is_empty());
+    before.into_iter().chain(Some(self.current + 1)).find(|i| self.is_divider(*i))
+  }
+
+  fn remove_divider(&mut self, i: usize) {
+    self.parts.remove(i);
+    if i < self.current {
+      self.current -= 1;
+    }
+    self.error = None;
   }
 
   /// Moves to a new empty part before or after the current one. An empty part
@@ -161,7 +185,12 @@ impl Prompt {
   fn go(&mut self, by: isize) {
     let position = if self.text().is_empty() {
       self.parts.remove(self.current);
-      (self.current as isize + by).max(0).min(self.parts.len() as isize) as usize
+      if self.current > 0 && self.is_divider(self.current - 1) && self.is_divider(self.current) {
+        // The step disappears too
+        self.parts.remove(self.current);
+        if by < 0 { self.current - 1 } else { self.current }
+      }
+      else { (self.current as isize + by).max(0).min(self.parts.len() as isize) as usize }
     }
     else if by < 0 {
       self.current
@@ -174,6 +203,18 @@ impl Prompt {
     self.choice = 0;
     self.error = None;
   }
+}
+
+/// Leaves out empty parts, and steps without keys.
+fn split_steps(parts: &[String]) -> Vec<Vec<String>> {
+  parts.split(|p| p == DIVIDER)
+    .map(|step| step.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>())
+    .filter(|step| !step.is_empty())
+    .collect()
+}
+
+fn join_steps(steps: Vec<Vec<String>>) -> Vec<String> {
+  steps.join(&DIVIDER.to_string())
 }
 
 struct Suggestion {
@@ -499,8 +540,12 @@ impl Editor {
       Key::Char('c') if is_control => self.prompt = None,
       Key::Char('u') if is_control => prompt.text_mut().clear(),
       Key::Char(' ') if is_code && !prompt.text().is_empty() => self.add_key(),
+      Key::Char(ch) if is_code && ch.to_string() == DIVIDER => (),
       Key::Char(ch) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
         prompt.text_mut().push(ch);
+      },
+      Key::Backspace if prompt.text().is_empty() && prompt.current > 0 && prompt.is_divider(prompt.current - 1) => {
+        prompt.remove_divider(prompt.current - 1);
       },
       Key::Backspace if prompt.text().is_empty() && prompt.current > 0 => {
         // Continue with the key before
@@ -534,6 +579,7 @@ impl Editor {
           prompt.text_mut();
         }
       },
+      Key::F(4) if is_code => self.toggle_divider(),
       Key::Enter => {
         if self.take_suggestion() {
           self.accept_prompt();
@@ -575,14 +621,46 @@ impl Editor {
     }
   }
 
+  /// Starts another step of a sequence at the cursor, or if there is a divider
+  /// already, joins the two steps.
+  fn toggle_divider(&mut self) {
+    if !self.take_suggestion() {
+      return;
+    }
+    if let Some(prompt) = &mut self.prompt {
+      if let Some(i) = prompt.near_divider() {
+        prompt.remove_divider(i);
+        return;
+      }
+      // The keys before the cursor become a step of their own
+      let end = if prompt.text().is_empty() { prompt.current } else { prompt.current + 1 };
+      let start = prompt.parts[.. end].iter().rposition(|p| p == DIVIDER).map_or(0, |i| i + 1);
+      if start == end {
+        prompt.error = Some("First type the key that comes before".to_string());
+        return;
+      }
+      match parse_step(&prompt.parts[start .. end], &self.modifiers) {
+        Ok(_) => {
+          if !prompt.text().is_empty() {
+            prompt.go(1);
+          }
+          prompt.parts.insert(prompt.current, DIVIDER.to_string());
+          prompt.current += 1;
+          prompt.error = None;
+        },
+        Err(error) => prompt.error = Some(error)
+      }
+    }
+  }
+
   /// Takes the suggestion and makes a place for another key after it.
   fn add_key(&mut self) {
     if !self.take_suggestion() {
       return;
     }
     if let Some(prompt) = &mut self.prompt {
-      let mut keys = prompt.keys();
-      if prompt.current + 1 == prompt.parts.len() {
+      let mut keys = prompt.step();
+      if prompt.current + 1 == prompt.parts.len() || prompt.is_divider(prompt.current + 1) {
         // Is it possible to add anything at all?
         let other = ["F23", "F24"].iter().find(|k| !keys.iter().any(|k2| k2 == *k));
         keys.extend(other.map(|k| k.to_string()));
@@ -604,8 +682,7 @@ impl Editor {
         if let Some(suggestion) = self.suggestions().into_iter().nth(prompt.choice) {
           parts[prompt.current] = suggestion.text;
         }
-        parts.retain(|p| !p.is_empty());
-        parts
+        join_steps(split_steps(&parts))
       }
     }
   }
@@ -621,11 +698,14 @@ impl Editor {
       Ok(Modifier::Alias(_)) => true,
       Err(_) => false
     };
-    let keys = self.chosen_keys();
-    let first = keys.iter().skip_while(|k| is_modifier(k)).find(|k| is_modifier(k))?.clone();
-    let (mut modifiers, others): (Vec<String>, Vec<String>) = keys.into_iter().partition(is_modifier);
-    modifiers.extend(others);
-    Some((first, modifiers))
+    let mut steps = split_steps(&self.chosen_keys());
+    let first = steps.iter()
+      .find_map(|step| step.iter().skip_while(|k| is_modifier(k)).find(|k| is_modifier(k)))?.clone();
+    for step in &mut steps {
+      // Keeps the order otherwise
+      step.sort_by_key(|k| !is_modifier(k));
+    }
+    Some((first, join_steps(steps)))
   }
 
   fn accept_prompt(&mut self) {
@@ -743,7 +823,7 @@ impl Editor {
     }
     let part = typed.to_uppercase();
     let is_char = typed.chars().count() == 1;
-    let is_whole_code = prompt.kind == PromptKind::Code && prompt.keys().len() == 1;
+    let is_whole_code = prompt.kind == PromptKind::Code && prompt.parts.iter().filter(|p| !p.is_empty()).count() == 1;
 
     // Lower ranks come first
     let mut names: Vec<(usize, String)> = vec![];
@@ -986,8 +1066,9 @@ impl Editor {
         match &action {
           Action::Alias(alias) => text.push_str(&format!("turns on the modifier @{}", alias)),
           Action::Keys { .. } if to.is_empty() => text.push_str("does nothing"),
-          Action::Keys { .. } => {
-            let description = to.iter().map(key_name).collect::<Vec<_>>().join(" ");
+          Action::Keys { .. } | Action::Sequence(_) => {
+            let description = to.iter().map(|step| step.iter().map(key_name).collect::<Vec<_>>().join(" "))
+              .collect::<Vec<_>>().join(", then ");
             text.push_str(&format!("types {}", description));
             let code = self.layout().code_text(&self.modifiers, self.key());
             if code.chars().count() == 1 && code.to_uppercase() != description {
@@ -1081,7 +1162,12 @@ impl Editor {
     let suggestions: Vec<String> = self.suggestions().into_iter()
       .map(|s| if s.is_new_alias { format!("{} (new modifier)", s.text) } else { s.text }).collect();
     if prompt.text().is_empty() && prompt.kind == PromptKind::Code && !keys.is_empty() {
-      screen.put(2, y + 2, "Type another key. All the keys are pressed together.", PLAIN);
+      let text = if prompt.near_divider().is_some() {
+        "Type a key. The keys on each side of → are typed one after another."
+      } else {
+        "Type another key. All the keys are pressed together. To type it after them: F4"
+      };
+      screen.put(2, y + 2, text, PLAIN);
     }
     // Leave out the first ones if the selected one would not fit otherwise
     let room = screen.width - 2;
@@ -1113,9 +1199,13 @@ impl Editor {
     else if let Some(prompt) = &self.prompt {
       match prompt.kind {
         PromptKind::Code if prompt.text().is_empty() && prompt.parts.len() > 1 => {
-          "Enter OK | ←→ Add before or after | Backspace Go back | Esc Cancel"
+          if prompt.near_divider().is_some() {
+            "Enter OK | ←→ Add before or after | F4 Remove the → | Esc Cancel"
+          } else {
+            "Enter OK | ←→ Add before or after | F4 Then type | Backspace Back | Esc Cancel"
+          }
         },
-        PromptKind::Code => "Enter OK | Space or Tab Add another key | ←→ Choose | Esc Cancel",
+        PromptKind::Code => "Enter OK | Space Press another key too | F4 Then type | ←→ Choose | Esc Cancel",
         PromptKind::SaveAs { .. } => "Enter Save | Esc Cancel",
         _ => "Enter OK | ←→ Choose | Esc Cancel"
       }
@@ -1852,5 +1942,143 @@ Type to edit | Del Clear | Ctrl+Z Undo | Ctrl+S Save | Ctrl+Q Quit"#;
     control(&mut editor, 'f');
     type_text(&mut editor, "menu");
     assert_shows(&editor, MENU_NOTE);
+  }
+
+  #[test]
+  fn f4_makes_a_sequence() {
+    let mut editor = editor(Some("super-dvorak"));
+    select(&mut editor, &["@symbol"], RIGHTBRACE);
+    assert_shows(&editor, "pressing @symbol RIGHTBRACE types DOT, then DOT, then DOT");
+    // Opening it and leaving it as it is
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, "@symbol RIGHTBRACE: . → . → .");
+    assert_shows(&editor, "= DOT, then DOT, then DOT");
+    press(&mut editor, Key::Enter);
+    assert!(!editor.is_modified());
+
+    select(&mut editor, &[], F1);
+    type_text(&mut editor, "ctrl x");
+    press(&mut editor, Key::F(4));
+    assert_shows(&editor, "F1: LEFTCTRL x → ____");
+    assert_shows(&editor, "one after another");
+    // The same key can be in several steps
+    type_text(&mut editor, "ctrl x");
+    press(&mut editor, Key::F(4));
+    type_text(&mut editor, "<");
+    assert_shows(&editor, "= LEFTCTRL X, then LEFTCTRL X, then LEFTSHIFT COMMA");
+    press(&mut editor, Key::Enter);
+    assert!(editor.layout().text().contains(r#""to": {"sequence": [["LEFTCTRL", "X"], ["LEFTCTRL", "X"], ["LEFTSHIFT", "COMMA"]]}"#));
+    // An ordinary code replaces all of it
+    type_text(&mut editor, "a");
+    press(&mut editor, Key::Enter);
+    assert_shows(&editor, r#"{ "from": "F1", "to": "A" }"#);
+  }
+
+  #[test]
+  fn a_divider_can_be_removed() {
+    let mut editor = editor(None);
+    for key in [Key::F(4), Key::Backspace] {
+      type_text(&mut editor, "a");
+      press(&mut editor, Key::F(4));
+      assert_eq!(typed(&editor), "a → ");
+      press(&mut editor, key);
+      assert_eq!(typed(&editor), "a ");
+      press(&mut editor, Key::F(4));
+      assert_eq!(typed(&editor), "a → ");
+      type_text(&mut editor, "b");
+      press(&mut editor, Key::Esc);
+    }
+
+    type_text(&mut editor, "a b");
+    press(&mut editor, Key::Enter);
+    press(&mut editor, Key::Enter);
+    press(&mut editor, Key::Tab);
+    press(&mut editor, Key::Left);
+    assert_eq!(typed(&editor), "A  B");
+    press(&mut editor, Key::F(4));
+    assert_eq!(typed(&editor), "A →  B");
+    press(&mut editor, Key::Left);
+    assert_eq!(typed(&editor), "A  → B");
+    press(&mut editor, Key::Right);
+    assert_eq!(typed(&editor), "A →  B");
+    press(&mut editor, Key::Left);
+    press(&mut editor, Key::F(4));
+    assert_eq!(typed(&editor), "A  B");
+    press(&mut editor, Key::Enter);
+    assert_eq!(editor.layout().entry_text(0), r#"{ "from": "Q", "to": ["A", "B"] }"#);
+  }
+
+  #[test]
+  fn steps_without_keys_are_left_out() {
+    let mut editor = editor(None);
+    // Nothing to divide yet
+    press(&mut editor, Key::Enter);
+    press(&mut editor, Key::F(4));
+    assert_eq!(typed(&editor), "");
+    assert_shows(&editor, "First type the key");
+    type_text(&mut editor, "a");
+    press(&mut editor, Key::F(4));
+    type_text(&mut editor, "b");
+    press(&mut editor, Key::F(4));
+    type_text(&mut editor, "c");
+    press(&mut editor, Key::Tab);
+    for _ in 0 .. 3 {
+      press(&mut editor, Key::Left);
+    }
+    assert_eq!(typed(&editor), "a →  b → c");
+    press(&mut editor, Key::Right);
+    press(&mut editor, Key::Backspace);
+    press(&mut editor, Key::Backspace);
+    assert_eq!(typed(&editor), "a →  → c");
+    press(&mut editor, Key::Right);
+    assert_eq!(typed(&editor), "a →  c");
+    press(&mut editor, Key::Enter);
+    assert_eq!(editor.layout().entry_text(0), r#"{ "from": "Q", "to": {"sequence": ["A", "C"]} }"#);
+    // A divider at the end does nothing
+    type_text(&mut editor, "a");
+    press(&mut editor, Key::F(4));
+    press(&mut editor, Key::Enter);
+    assert_eq!(editor.layout().entry_text(0), r#"{ "from": "Q", "to": "A" }"#);
+  }
+
+  #[test]
+  fn only_keys_can_be_in_a_sequence() {
+    let mut editor = editor(None);
+    for text in ["none", "@new"] {
+      type_text(&mut editor, text);
+      press(&mut editor, Key::F(4));
+      assert_eq!(typed(&editor), text);
+      assert_shows(&editor, "can't be part of a sequence");
+      press(&mut editor, Key::Esc);
+    }
+    type_text(&mut editor, "a");
+    press(&mut editor, Key::F(4));
+    type_text(&mut editor, "none");
+    assert!(!suggested(&editor).contains(&"none".to_string()));
+    press(&mut editor, Key::Esc);
+    // Swapping stays within the step
+    type_text(&mut editor, "a");
+    press(&mut editor, Key::F(4));
+    type_text(&mut editor, "o shift");
+    press(&mut editor, Key::F(3));
+    assert_eq!(typed(&editor), "a → LEFTSHIFT o");
+  }
+
+  #[test]
+  fn help_for_sequences_fits_the_minimum_size() {
+    let mut editor = editor(None);
+    let check = |editor: &Editor| {
+      let wide = editor.draw(400, MIN_HEIGHT);
+      for y in MIN_HEIGHT - DETAILS_HEIGHT .. MIN_HEIGHT {
+        let line: String = wide.row(y).iter().map(|(ch, _)| *ch).collect();
+        assert!(line.trim_end().chars().count() <= MIN_WIDTH, "{}", line);
+      }
+    };
+    type_text(&mut editor, "f24");
+    check(&editor);
+    press(&mut editor, Key::Tab);
+    check(&editor);
+    press(&mut editor, Key::F(4));
+    check(&editor);
   }
 }

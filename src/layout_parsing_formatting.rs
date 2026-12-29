@@ -76,7 +76,7 @@ pub fn mapping_all_used_aliases(m: &Mapping) -> Vec<String> {
     Mapping::Alias(_) => vec![],
     Mapping::Single(single) => {
       single.from.modifiers.iter().filter_map(just_mods)
-        .chain(single.to.initial.iter().filter_map(just_mods))
+        .chain(single.to_before.iter().chain(Some(&single.to)).flat_map(|step| &step.initial).filter_map(just_mods))
         .chain((match &single.repeat {
           SingleRepeat::Special { keys, delay_ms: _, interval_ms: _ } => &keys.initial,
           _ => &none
@@ -114,7 +114,7 @@ fn parse_mapping_from_json(mapping_v: &Value) -> Result<Mapping, String> {
         let from = parse_from(mapping_values.get("from").unwrap())?;
         match from {
           FromKeys::Single(from) => {
-            let to = parse_single_or_alias_to(mapping_values.get("to").unwrap())?;
+            let (to_before, to) = parse_sequence_or_to(mapping_values.get("to").unwrap())?;
             match to {
               SingleOrAliasToKeys::Single(to) => {
                 let repeat = parse_single_repeat(&mapping_values.get("repeat"))?;
@@ -127,7 +127,7 @@ fn parse_mapping_from_json(mapping_v: &Value) -> Result<Mapping, String> {
                 let requires_fresh = parse_requires_fresh(mapping_v, &mapping_values.get("requires_fresh"), &from.modifiers)?;
                 
                 Ok(Mapping::Single(SingleMapping {
-                  from, to, repeat, absorbing, requires_fresh
+                  from, to_before, to, repeat, absorbing, requires_fresh
                 }))
               },
               SingleOrAliasToKeys::Alias(to) => {
@@ -339,6 +339,32 @@ fn parse_from_key_obj(obj: &Map<String, Value>) -> Result<FromKey, String> {
 enum SingleOrAliasToKeys {
   Single(SingleToKeys),
   Alias(AliasToKeys)
+}
+
+/// Returns the steps before the last one, and the last one. Without a
+/// `sequence`, there is only one step.
+fn parse_sequence_or_to(to_v: &Value) -> Result<(Vec<SingleToKeys>, SingleOrAliasToKeys), String> {
+  match to_v {
+    j::Object(attrs) if has_exactly_keys(attrs, &vec!["sequence"]) => {
+      let mut steps = match attrs.get("sequence").unwrap() {
+        j::Array(elems) => elems.iter().map(parse_sequence_step).collect::<Result<Vec<_>, String>>()?,
+        other => return Err(format!("`sequence` must be a list of keys and combinations of keys, found {}", other))
+      };
+      match steps.pop() {
+        Some(last) => Ok((steps, SingleOrAliasToKeys::Single(last))),
+        None => Err("`sequence` must have at least one key. To make a key do nothing, use \"to\": []".to_owned())
+      }
+    },
+    _ => Ok((vec![], parse_single_or_alias_to(to_v)?))
+  }
+}
+
+fn parse_sequence_step(step_v: &Value) -> Result<SingleToKeys, String> {
+  let step = parse_single_to(step_v).map_err(|e| format!("Error in `sequence` step {}: {}", step_v, e))?;
+  match step.terminal {
+    SingleTerminalToKey::Null => Err("Each step of a `sequence` must have a key, found []".to_owned()),
+    SingleTerminalToKey::Physical(_) => Ok(step)
+  }
 }
 
 fn parse_single_or_alias_to(to_v: &Value) -> Result<SingleOrAliasToKeys, String> {
@@ -837,7 +863,13 @@ fn format_single_mapping(mapping: &SingleMapping) -> Value {
   let mut keys = Map::new();
   
   keys.insert("from".to_owned(), format_single_from(&mapping.from));
-  keys.insert("to".to_owned(), format_single_to(&mapping.to));
+  keys.insert("to".to_owned(), if mapping.to_before.is_empty() {
+    format_single_to(&mapping.to)
+  }
+  else {
+    let steps: Vec<Value> = mapping.to_before.iter().chain(Some(&mapping.to)).map(format_single_to).collect();
+    json!({ "sequence": steps })
+  });
   if let Some(repeat) = format_single_repeat(&mapping.repeat) {
     keys.insert("repeat".to_owned(), repeat);
   }
@@ -1172,7 +1204,7 @@ mod tests {
     let parsed = parse_layout_from_json(&json).unwrap();
     assert_eq!(parsed, Layout {
       mappings: vec![
-        Mapping::Single(SingleMapping { from: SingleFromKeys { modifiers: vec![], key: COMMA }, to: SingleToKeys { initial: vec![], terminal: SingleTerminalToKey::Physical(W) }, repeat: SingleRepeat::Special { keys: SingleToKeys { initial: vec![Modifier::Key(LEFTCTRL)], terminal: SingleTerminalToKey::Physical(F24) }, delay_ms: 180, interval_ms: 30 }, absorbing: Default::default(), requires_fresh: vec![] })
+        Mapping::Single(SingleMapping { from: SingleFromKeys { modifiers: vec![], key: COMMA }, to_before: vec![], to: SingleToKeys { initial: vec![], terminal: SingleTerminalToKey::Physical(W) }, repeat: SingleRepeat::Special { keys: SingleToKeys { initial: vec![Modifier::Key(LEFTCTRL)], terminal: SingleTerminalToKey::Physical(F24) }, delay_ms: 180, interval_ms: 30 }, absorbing: Default::default(), requires_fresh: vec![] })
       ]
     });
   }
@@ -1232,7 +1264,7 @@ mod tests {
     let parsed = parse_layout_from_json(&json).unwrap();
     assert_eq!(parsed, Layout {
       mappings: vec![
-        Mapping::Single(SingleMapping { from: SingleFromKeys { modifiers: vec![], key: K4}, to: SingleToKeys { initial: vec![], terminal: SingleTerminalToKey::Physical(K3) }, repeat: SingleRepeat::Normal, absorbing: Default::default(), requires_fresh: vec![] })
+        Mapping::Single(SingleMapping { from: SingleFromKeys { modifiers: vec![], key: K4}, to_before: vec![], to: SingleToKeys { initial: vec![], terminal: SingleTerminalToKey::Physical(K3) }, repeat: SingleRepeat::Normal, absorbing: Default::default(), requires_fresh: vec![] })
       ]
     });
   }
@@ -1332,6 +1364,41 @@ mod tests {
       let text = format!(r#"{{"mappings": [{}]}}"#, mapping);
       let json = serde_json::Value::from_str(&text).unwrap();
       assert!(parse_layout_from_json(&json).is_err(), "expected error for {}", mapping);
+    }
+  }
+
+  #[test]
+  fn test_sequence_round_trip() {
+    let text = r#"{
+      "mappings": [
+        { "from": "LEFTSHIFT", "to": "@shift" },
+        { "from": ["@shift", "A"], "to": {"sequence": ["DOT", ["@shift", "1"], ["LEFTCTRL", "X"]]}, "repeat": "Disabled" }
+      ]
+    }"#;
+    let json = serde_json::Value::from_str(text).unwrap();
+    let layout = parse_layout_from_json(&json).unwrap();
+    assert_eq!(format_layout_as_json(&layout).to_string(), json.to_string());
+    let simple = crate::fancy_layout_interpreting::convert(&layout).unwrap();
+    use super::KeyCode::*;
+    assert_eq!(simple.mappings[0].to_before, vec![vec![DOT], vec![LEFTSHIFT, K1]]);
+    assert_eq!(simple.mappings[0].to, vec![LEFTCTRL, X]);
+  }
+
+  #[test]
+  fn test_sequence_errors() {
+    for (mapping, expected) in [
+      (r#"{"from": "A", "to": {"sequence": []}}"#, "at least one key"),
+      (r#"{"from": "A", "to": {"sequence": "DOT"}}"#, "must be a list"),
+      (r#"{"from": "A", "to": {"sequence": ["DOT", []]}}"#, "must have a key"),
+      (r#"{"from": "A", "to": {"sequence": ["DOT", "@shift"]}}"#, "not allowed"),
+      (r#"{"from": "A", "to": {"sequence": [["@shift", "DOT"], "B"]}}"#, "not defined"),
+      (r#"{"from": "A", "to": {"sequence": [{"sequence": ["B"]}]}}"#, "unrecognized form"),
+      (r#"{"from": "A", "to": ["LEFTCTRL", {"sequence": ["B"]}]}"#, "unrecognized form"),
+      (r#"{"from": {"row": "A"}, "to": {"sequence": ["B"]}}"#, "unrecognized form"),
+    ] {
+      let text = format!(r#"{{"mappings": [{}]}}"#, mapping);
+      let error = parse_layout_from_json(&serde_json::Value::from_str(&text).unwrap()).unwrap_err();
+      assert!(error.contains(expected), "{}: {}", mapping, error);
     }
   }
 }

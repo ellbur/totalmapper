@@ -52,8 +52,8 @@ pub enum Cell {
   Mapped {
     /// For a short label. Doesn't tell apart left and right modifiers
     action: Action,
-    /// The exact keys, in order
-    to: Vec<KeyCode>,
+    /// The exact keys, in order. More than one combination for a sequence
+    to: Vec<Vec<KeyCode>>,
     /// The mapping is written for other modifiers that amount to the same
     /// keys, e.g. for `@shift` when looking at `LEFTSHIFT`
     is_inherited: bool,
@@ -69,8 +69,13 @@ pub enum Cell {
 pub enum Code {
   /// Makes the key a modifier with this name
   Alias(String),
-  Keys(f::SingleToKeys)
+  Keys(f::SingleToKeys),
+  /// Typed one after another. At least two
+  Sequence(Vec<f::SingleToKeys>)
 }
+
+/// Separates the steps of a sequence in a code.
+pub const DIVIDER: &str = "→";
 
 impl EditableLayout {
   pub fn parse(source: &str) -> Result<EditableLayout, String> {
@@ -203,11 +208,22 @@ impl EditableLayout {
 
     let action = |entry: usize, winner: Option<usize>| match (&self.entries[entry].mapping, winner) {
       (Mapping::Alias(alias), _) => Action::Alias(alias.to.terminal.trim_start_matches('@').to_string()),
-      (_, Some(i)) => describe_keys(&self.layout.mappings[i].to),
+      (_, Some(i)) => {
+        let m = &self.layout.mappings[i];
+        if m.to_before.is_empty() {
+          describe_keys(&m.to)
+        }
+        else {
+          Action::Sequence(m.to_before.iter().chain(Some(&m.to)).map(|step| describe_keys(step)).collect())
+        }
+      },
       (_, None) => describe_keys(&[])
     };
 
-    let to = |winner: Option<usize>| winner.map_or(vec![], |i| self.layout.mappings[i].to.clone());
+    let to = |winner: Option<usize>| winner.map_or(vec![], |i| {
+      let m = &self.layout.mappings[i];
+      m.to_before.iter().chain(Some(&m.to)).filter(|step| !step.is_empty()).cloned().collect()
+    });
 
     match self.find_main_entry(modifiers, key) {
       Some(entry) => {
@@ -269,7 +285,10 @@ impl EditableLayout {
       Mapping::Alias(alias) => {
         alias.to.initial.iter().map(key_name).chain(Some(alias.to.terminal.clone())).collect::<Vec<_>>().join(" ")
       },
-      Mapping::Single(single) => format_code(&single.to, modifiers),
+      Mapping::Single(single) => {
+        single.to_before.iter().chain(Some(&single.to)).map(|step| format_code(step, modifiers))
+          .collect::<Vec<_>>().join(&format!(" {} ", DIVIDER))
+      },
       Mapping::Row(row) => match row_letter(row, key) {
         Some(ch) => format_code(&letter_to_keys(&row.to.initial, ch, &row.from.modifiers), modifiers),
         None => String::new()
@@ -285,6 +304,7 @@ impl EditableLayout {
 
     let mut single = f::SingleMapping {
       from: f::SingleFromKeys { modifiers: modifiers.to_vec(), key },
+      to_before: vec![],
       to: f::SingleToKeys { initial: vec![], terminal: f::SingleTerminalToKey::Null },
       repeat: f::SingleRepeat::Normal,
       absorbing: f::Absorbing::default(),
@@ -334,7 +354,14 @@ impl EditableLayout {
         })
       },
       Code::Keys(to) => {
+        single.to_before = vec![];
         single.to = to.clone();
+        Mapping::Single(single)
+      },
+      Code::Sequence(steps) => {
+        let (last, before) = steps.split_last().ok_or("A key is missing")?;
+        single.to_before = before.to_vec();
+        single.to = last.clone();
         Mapping::Single(single)
       }
     };
@@ -344,7 +371,7 @@ impl EditableLayout {
         if let Mapping::Row(row) = &self.entries[i].mapping {
           let letter = match code {
             Code::Keys(to) => find_letter(row, to),
-            Code::Alias(_) => None
+            Code::Alias(_) | Code::Sequence(_) => None
           };
           match letter {
             Some(ch) => {
@@ -391,6 +418,7 @@ impl EditableLayout {
           if !is_modifier(k) && !is_used && !self.is_mapped_alone(*k) {
             insert(&mut entries, position, Mapping::Single(f::SingleMapping {
               from: f::SingleFromKeys { modifiers: vec![], key: *k },
+              to_before: vec![],
               to: f::SingleToKeys { initial: vec![], terminal: f::SingleTerminalToKey::Null },
               repeat: f::SingleRepeat::Normal,
               absorbing: f::Absorbing::default(),
@@ -642,11 +670,16 @@ fn format_code(to: &f::SingleToKeys, held: &[Modifier]) -> String {
 pub fn describe_code(code: &Code) -> String {
   match code {
     Code::Alias(name) => name.clone(),
-    Code::Keys(to) => match to.terminal {
-      f::SingleTerminalToKey::Null => "none".to_string(),
-      f::SingleTerminalToKey::Physical(key) => {
-        to.initial.iter().map(modifier_name).chain(Some(key_name(&key))).collect::<Vec<_>>().join(" ")
-      }
+    Code::Keys(to) => describe_combination(to),
+    Code::Sequence(steps) => steps.iter().map(describe_combination).collect::<Vec<_>>().join(", then ")
+  }
+}
+
+fn describe_combination(to: &f::SingleToKeys) -> String {
+  match to.terminal {
+    f::SingleTerminalToKey::Null => "none".to_string(),
+    f::SingleTerminalToKey::Physical(key) => {
+      to.initial.iter().map(modifier_name).chain(Some(key_name(&key))).collect::<Vec<_>>().join(" ")
     }
   }
 }
@@ -660,13 +693,29 @@ pub fn modifier_name(modifier: &Modifier) -> String {
 
 /// Reads a code such as `a`, `<`, `ctrl left`, `none` or `@symbol`, for a key
 /// pressed with `held`. A letter on its own can be upper case, but `Ctrl C`
-/// means the same as `ctrl c`.
+/// means the same as `ctrl c`. `→` separates the steps of a sequence.
 pub fn parse_code(text: &str, held: &[Modifier]) -> Result<Code, String> {
   parse_code_keys(&split_code(text), held)
 }
 
 /// Like `parse_code`, for a code that is already split into keys.
 pub fn parse_code_keys<S: AsRef<str>>(keys: &[S], held: &[Modifier]) -> Result<Code, String> {
+  let steps: Vec<&[S]> = keys.split(|k| k.as_ref() == DIVIDER).collect();
+  match steps[..] {
+    [step] => parse_combination(step, held),
+    _ => Ok(Code::Sequence(steps.into_iter().map(|step| parse_step(step, held)).collect::<Result<_, String>>()?))
+  }
+}
+
+/// Reads one step of a sequence.
+pub fn parse_step<S: AsRef<str>>(keys: &[S], held: &[Modifier]) -> Result<f::SingleToKeys, String> {
+  match parse_combination(keys, held)? {
+    Code::Keys(to) if to.terminal != f::SingleTerminalToKey::Null => Ok(to),
+    code => Err(format!("{} can't be part of a sequence", describe_code(&code)))
+  }
+}
+
+fn parse_combination<S: AsRef<str>>(keys: &[S], held: &[Modifier]) -> Result<Code, String> {
   let keys: Vec<&str> = keys.iter().map(|k| match k.as_ref() {
     " " => "space",
     key => key.trim()

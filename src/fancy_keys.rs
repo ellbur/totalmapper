@@ -27,6 +27,8 @@ pub struct AliasMapping {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SingleMapping {
   pub from: SingleFromKeys,
+  /// For a `sequence`, the steps before the last one, which is `to`.
+  pub to_before: Vec<SingleToKeys>,
   pub to: SingleToKeys,
   pub repeat: SingleRepeat,
   pub absorbing: Absorbing,

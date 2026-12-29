@@ -257,6 +257,10 @@ impl DevInputWriter {
       input_event_data.add_i32(value);
     };
       
+    // Events up to a sync count as simultaneous, so a key that is pressed
+    // twice, as in a sequence, needs a sync in between.
+    let mut codes_since_sync: Vec<u16> = Vec::new();
+    
     for ev in evs {
       let k = match ev {
         Event::Pressed(k) => k,
@@ -269,6 +273,12 @@ impl DevInputWriter {
       };
       
       let code = (*k) as u16;
+      
+      if value == 1 && codes_since_sync.contains(&code) {
+        send_type_code_value(0, 0, 0);
+        codes_since_sync.clear();
+      }
+      codes_since_sync.push(code);
       
       send_type_code_value(1, code, value);
     }
@@ -319,6 +329,20 @@ pub mod tests {
 
   pub fn write_all(fd: RawFd, bytes: &[u8]) {
     assert_eq!(write(unsafe { BorrowedFd::borrow_raw(fd) }, bytes).unwrap(), bytes.len());
+  }
+
+  #[test]
+  fn test_writer_syncs_before_pressing_a_key_again() {
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    let mut writer = DevInputWriter { fd: fds[1] };
+    writer.send(&vec![Event::Pressed(DOT), Event::Released(DOT), Event::Pressed(DOT), Event::Released(DOT)]).unwrap();
+
+    let tap = [raw_event(1, DOT as u16, 1), raw_event(1, DOT as u16, 0), raw_event(0, 0, 0)].concat();
+    let mut bytes = vec![0u8; 1000];
+    let n = unsafe { libc::read(fds[0], bytes.as_mut_ptr() as *mut libc::c_void, bytes.len()) };
+    assert_eq!(bytes[.. n as usize], [&tap[..], &tap[..]].concat()[..]);
+    unsafe { libc::close(fds[0]); }
   }
 
   #[test]

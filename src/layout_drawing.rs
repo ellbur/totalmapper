@@ -62,7 +62,9 @@ pub enum Action {
   /// Switches to another layer, by the name of the modifier alias.
   Alias(String),
   /// Types `keys` with `modifiers` held. Both are empty if nothing happens.
-  Keys { modifiers: Vec<KeyCode>, keys: Vec<KeyCode> }
+  Keys { modifiers: Vec<KeyCode>, keys: Vec<KeyCode> },
+  /// Types several combinations, one after another.
+  Sequence(Vec<Action>)
 }
 
 struct Layer {
@@ -242,8 +244,9 @@ fn find_action(layout: &Layout, modifiers: &[KeyCode], key: KeyCode) -> Action {
   // so follow the events of the final step one by one.
   let mut held_modifiers: Vec<KeyCode> = held.iter().copied().filter(is_modifier).collect();
   let mut new_modifiers = vec![];
-  let mut keys = vec![];
-  let mut keys_modifiers = vec![];
+  // The combinations typed so far, for a sequence
+  let mut steps: Vec<(Vec<KeyCode>, Vec<KeyCode>)> = vec![];
+  let mut down: Vec<KeyCode> = vec![];
   for ev in apply(&mut held, key) {
     match ev {
       Pressed(k) if is_modifier(&k) => {
@@ -251,20 +254,33 @@ fn find_action(layout: &Layout, modifiers: &[KeyCode], key: KeyCode) -> Action {
         new_modifiers.push(k);
       },
       Pressed(k) => {
-        keys.push(k);
-        keys_modifiers = held_modifiers.clone();
+        // Keys that are down at the same time are one combination
+        if down.is_empty() {
+          steps.push((vec![], vec![]));
+        }
+        down.push(k);
+        if let Some((modifiers, keys)) = steps.last_mut() {
+          keys.push(k);
+          *modifiers = held_modifiers.clone();
+        }
       },
-      Released(k) => held_modifiers.retain(|h| *h != k)
+      Released(k) => {
+        held_modifiers.retain(|h| *h != k);
+        down.retain(|h| *h != k);
+      }
     }
   }
 
-  let mut modifiers = if keys.is_empty() { new_modifiers } else { keys_modifiers };
-  for m in &mut modifiers {
-    *m = either_side(*m);
+  if steps.is_empty() {
+    steps.push((new_modifiers, vec![]));
   }
-  modifiers.sort();
-  modifiers.dedup();
-  Action::Keys { modifiers, keys }
+  let mut actions: Vec<Action> = steps.into_iter().map(|(modifiers, keys)| {
+    let mut modifiers: Vec<KeyCode> = modifiers.into_iter().map(either_side).collect();
+    modifiers.sort();
+    modifiers.dedup();
+    Action::Keys { modifiers, keys }
+  }).collect();
+  if actions.len() == 1 { actions.remove(0) } else { Action::Sequence(actions) }
 }
 
 pub fn is_modifier(k: &KeyCode) -> bool {
@@ -400,6 +416,14 @@ pub fn label_action(action: &Action, width: usize, separator: &str) -> Label {
         let names: Vec<String> = keys.iter().map(|k| fold_shift(&[], *k).1.map(|c| c.to_string()).unwrap_or_else(|| short_name(k, width))).collect();
         (label_modifiers(modifiers, width, separator), names.join(separator))
       }
+    },
+    Action::Sequence(steps) => {
+      let labels: Vec<String> = steps.iter().map(|step| {
+        let label = label_action(step, usize::MAX, separator);
+        if label.modifiers.is_empty() { label.text } else { format!("{}{}{}", label.modifiers, separator, label.text) }
+      }).collect();
+      let is_text = labels.iter().all(|l| l.chars().count() == 1);
+      (String::new(), labels.join(if is_text { "" } else { " " }))
     }
   };
   Label {
@@ -443,7 +467,8 @@ pub fn describe_action(action: &Action) -> String {
     Action::Keys { modifiers, keys } => {
       let names: Vec<String> = modifiers.iter().chain(keys).map(key_name).collect();
       if names.is_empty() { "none".to_string() } else { names.join("+") }
-    }
+    },
+    Action::Sequence(steps) => steps.iter().map(describe_action).collect::<Vec<_>>().join(" then ")
   }
 }
 
@@ -612,5 +637,16 @@ CAPSLOCK
   #[test]
   fn draws_the_base_of_a_layout_without_layers() {
     assert_eq!(titles(&draw(r#"{ "mappings": [] }"#, None).unwrap()), vec!["base"]);
+  }
+
+  #[test]
+  fn draws_sequences() {
+    let drawing = draw(r#"{ "mappings": [
+      { "from": ["CAPSLOCK", "Q"], "to": {"sequence": [["LEFTSHIFT", "H"], "I", ["LEFTSHIFT", "1"]]} },
+      { "from": ["CAPSLOCK", "W"], "to": {"sequence": ["DOT", "DOT", "DOT"]}, "repeat": "Disabled" },
+      { "from": ["CAPSLOCK", "E"], "to": {"sequence": [["LEFTCTRL", "X"], "S"]} }
+    ] }"#, Some("capslock")).unwrap();
+    assert!(drawing.contains("|Hi! |... |Ctrl|"), "{}", drawing);
+    assert!(drawing.contains("E: LEFTCTRL+X then S"), "{}", drawing);
   }
 }
