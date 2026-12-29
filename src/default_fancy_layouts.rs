@@ -84,7 +84,7 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": "BACKSLASH", "to": "TAB" },
     { "from": {"row": "1"}, "to": {"letters": "17531902468"}, "repeat": "Disabled" },
     { "from": "EQUAL", "to": [] },
-    { "from": {"row": "Q"}, "to": {"letters": ";,.pyfgcrl`^"}, "repeat": "Disabled" },
+    { "from": {"row": "Q"}, "to": {"letters": ";,.pyfgcrl~^"}, "repeat": "Disabled" },
     { "from": {"row": "A"}, "to": {"letters": "aoeuidhtns-"}, "repeat": "Disabled" },
     { "from": {"row": "Z"}, "to": {"letters": "'qjkxbmwvz"}, "repeat": "Disabled" },
     { "from": ["@shift", {"row": "Q"}], "to": {"letters": ":  PYFGCRL?^"}, "absorbing": "@shift", "repeat": "Disabled" },
@@ -92,7 +92,7 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["@shift", "E"], "to": ["@shift", "DOT"], "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@shift", {"row": "A"}], "to": {"letters": "AOEUIDHTNS@"}, "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@shift", {"row": "Z"}], "to": {"letters": "\"QJKXBMWVZ"}, "absorbing": "@shift", "repeat": "Disabled" },
-    { "from": ["@symbol", {"row": "Q"}], "to": {"letters": " {}% \\*][|~"}, "repeat": "Disabled" },
+    { "from": ["@symbol", {"row": "Q"}], "to": {"letters": " {}% \\*][|`"}, "repeat": "Disabled" },
     { "from": ["@symbol", {"row": "A"}], "to": {"letters": "   = &)(/_$"}, "repeat": "Disabled" },
     { "from": ["@symbol", {"row": "Z"}], "to": {"letters": "     !+#"}, "repeat": "Disabled" },
     { "from": ["@shift", "@symbol", {"row": "Q"}], "to": ["RIGHTALT", {"letters": " ,.pyfgcrl~@"}], "absorbing": "@shift", "repeat": "Disabled" },
@@ -127,8 +127,8 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": ["RIGHTALT", "J"], "to": ["LEFTCTRL", "PAGEUP"] },
     { "from": ["RIGHTALT", "L"], "to": ["LEFTCTRL", "PAGEDOWN"] },
     { "from": "GRAVE", "to": "LEFTMETA" },
-    { "from": ["GRAVE", {"row": "1"}], "to": ["LEFTMETA", {"letters": "17531902468"}], "repeat": "Disabled" },
-    { "from": ["GRAVE", {"row": "Q"}], "to": ["LEFTMETA", {"letters": ";,.pyfgcrl`^"}], "repeat": "Disabled" },
+    { "from": ["GRAVE", {"row": "1"}], "to": ["LEFTMETA", {"letters": "17531902468`"}], "repeat": "Disabled" },
+    { "from": ["GRAVE", {"row": "Q"}], "to": ["LEFTMETA", {"letters": ";,.pyfgcrl~^"}], "repeat": "Disabled" },
     { "from": ["GRAVE", {"row": "A"}], "to": ["LEFTMETA", {"letters": "aoeuidhtns-"}], "repeat": "Disabled" },
     { "from": ["GRAVE", {"row": "Z"}], "to": ["LEFTMETA", {"letters": "'qjkxbmwvz"}], "repeat": "Disabled" },
     { "from": "J", "repeat": {"Special": {"keys": "F21", "delay_ms": 180, "interval_ms": 30}} },
@@ -370,24 +370,24 @@ mod tests {
     use crate::key_codes::KeyCode::*;
     let tap = |k| [P(k), R(k)];
     let shifted = |k| [P(LEFTSHIFT), P(k), R(k), R(LEFTSHIFT)];
-    assert_super_dvorak(&tap(LEFTBRACE), &tap(GRAVE));
+    assert_super_dvorak(&tap(LEFTBRACE), &shifted(GRAVE));
     assert_super_dvorak(&tap(RIGHTBRACE), &shifted(K6));
     // With Shift: question mark, still a caret, and the at sign
     assert_super_dvorak(&shifted(LEFTBRACE), &shifted(SLASH));
     assert_super_dvorak(&shifted(RIGHTBRACE), &shifted(K6));
     assert_super_dvorak(&shifted(APOSTROPHE), &shifted(K2));
-    // Tilde and slash are on the symbol layer
-    assert_super_dvorak(&[P(CAPSLOCK), P(LEFTBRACE), R(LEFTBRACE), R(CAPSLOCK)], &shifted(GRAVE));
+    // Backtick and slash are on the symbol layer
+    assert_super_dvorak(&[P(CAPSLOCK), P(LEFTBRACE), R(LEFTBRACE), R(CAPSLOCK)], &tap(GRAVE));
     assert_super_dvorak(&[P(CAPSLOCK), P(L), R(L), R(CAPSLOCK)], &tap(SLASH));
-    // The old backtick key does nothing, alone or with a modifier
+    // The old backtick key does nothing, alone or with Shift or CapsLock
     assert_super_dvorak(&tap(EQUAL), &[]);
     assert_super_dvorak(&shifted(EQUAL), &tap(LEFTSHIFT));
     assert_super_dvorak(&[P(CAPSLOCK), P(EQUAL), R(EQUAL), R(CAPSLOCK)], &[]);
-    assert_super_dvorak(&[P(GRAVE), P(EQUAL), R(EQUAL), R(GRAVE)], &tap(LEFTMETA));
-    // Meta and Ctrl go with the backtick
-    assert_super_dvorak(&[P(GRAVE), P(LEFTBRACE), R(LEFTBRACE), R(GRAVE)],
+    // Meta + backtick stays there, because the symbol layer does not combine with Meta
+    assert_super_dvorak(&[P(GRAVE), P(EQUAL), R(EQUAL), R(GRAVE)],
       &[P(LEFTMETA), P(GRAVE), R(GRAVE), R(LEFTMETA)]);
-    assert_super_dvorak(&[P(LEFTCTRL), P(LEFTBRACE), R(LEFTBRACE), R(LEFTCTRL)],
+    // Ctrl + backtick
+    assert_super_dvorak(&[P(LEFTCTRL), P(CAPSLOCK), P(LEFTBRACE), R(LEFTBRACE), R(CAPSLOCK), R(LEFTCTRL)],
       &[P(LEFTCTRL), P(GRAVE), R(GRAVE), R(LEFTCTRL)]);
   }
 
