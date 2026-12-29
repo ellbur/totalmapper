@@ -87,12 +87,14 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": {"row": "Q"}, "to": {"letters": ";,.pyfgcrl~^"}, "repeat": "Disabled" },
     { "from": {"row": "A"}, "to": {"letters": "aoeuidhtns-"}, "repeat": "Disabled" },
     { "from": {"row": "Z"}, "to": {"letters": "'qjkxbmwvz"}, "repeat": "Disabled" },
-    { "from": ["@shift", {"row": "Q"}], "to": {"letters": ":  PYFGCRL?^"}, "absorbing": "@shift", "repeat": "Disabled" },
+    { "from": ["@shift", {"row": "Q"}], "to": {"letters": ":  PYFGCRL?"}, "absorbing": "@shift", "repeat": "Disabled" },
+    { "from": ["@shift", "RIGHTBRACE"], "to": [] },
     { "from": ["@shift", "W"], "to": ["@shift", "COMMA"], "absorbing": {"modifiers": "@shift", "except_next": "E"}, "repeat": "Disabled" },
     { "from": ["@shift", "E"], "to": ["@shift", "DOT"], "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@shift", {"row": "A"}], "to": {"letters": "AOEUIDHTNS@"}, "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@shift", {"row": "Z"}], "to": {"letters": "\"QJKXBMWVZ"}, "absorbing": "@shift", "repeat": "Disabled" },
     { "from": ["@symbol", {"row": "Q"}], "to": {"letters": " {}% \\*][|`"}, "repeat": "Disabled" },
+    { "from": ["@symbol", "RIGHTBRACE"], "to": [] },
     { "from": ["@symbol", {"row": "A"}], "to": {"letters": "   = &)(/_$"}, "repeat": "Disabled" },
     { "from": ["@symbol", {"row": "Z"}], "to": {"letters": "     !+#"}, "repeat": "Disabled" },
     { "from": ["@shift", "@symbol", {"row": "Q"}], "to": ["RIGHTALT", {"letters": " ,.pyfgcrl~@"}], "absorbing": "@shift", "repeat": "Disabled" },
@@ -372,10 +374,14 @@ mod tests {
     let shifted = |k| [P(LEFTSHIFT), P(k), R(k), R(LEFTSHIFT)];
     assert_super_dvorak(&tap(LEFTBRACE), &shifted(GRAVE));
     assert_super_dvorak(&tap(RIGHTBRACE), &shifted(K6));
-    // With Shift: question mark, still a caret, and the at sign
+    // With Shift: question mark and the at sign
     assert_super_dvorak(&shifted(LEFTBRACE), &shifted(SLASH));
-    assert_super_dvorak(&shifted(RIGHTBRACE), &shifted(K6));
     assert_super_dvorak(&shifted(APOSTROPHE), &shifted(K2));
+    // The caret key does nothing with Shift or CapsLock, and works again afterwards
+    assert_super_dvorak(&shifted(RIGHTBRACE), &tap(LEFTSHIFT));
+    assert_super_dvorak(&[P(CAPSLOCK), P(RIGHTBRACE), R(RIGHTBRACE), R(CAPSLOCK)], &[]);
+    assert_super_dvorak(&[&shifted(RIGHTBRACE)[..], &tap(RIGHTBRACE)[..]].concat(),
+      &[&tap(LEFTSHIFT)[..], &shifted(K6)[..]].concat());
     // Backtick and slash are on the symbol layer
     assert_super_dvorak(&[P(CAPSLOCK), P(LEFTBRACE), R(LEFTBRACE), R(CAPSLOCK)], &tap(GRAVE));
     assert_super_dvorak(&[P(CAPSLOCK), P(L), R(L), R(CAPSLOCK)], &tap(SLASH));
