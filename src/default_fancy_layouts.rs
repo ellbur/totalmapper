@@ -83,7 +83,7 @@ pub static SUPER_DVORAK: &'static str = r#"{
     { "from": "TAB", "to": "@movement" },
     { "from": "BACKSLASH", "to": "TAB" },
     { "from": {"row": "1"}, "to": {"letters": "17531902468"}, "repeat": "Disabled" },
-    { "from": "EQUAL", "to": [] },
+    { "from": "EQUAL", "to": "DELETE" },
     { "from": {"row": "Q"}, "to": {"letters": ";,.pyfgcrl~^"}, "repeat": "Disabled" },
     { "from": {"row": "A"}, "to": {"letters": "aoeuidhtns-"}, "repeat": "Disabled" },
     { "from": {"row": "Z"}, "to": {"letters": "'qjkxbmwvz"}, "repeat": "Disabled" },
@@ -379,10 +379,13 @@ mod tests {
     // Backtick and slash are on the symbol layer
     assert_super_dvorak(&[P(CAPSLOCK), P(LEFTBRACE), R(LEFTBRACE), R(CAPSLOCK)], &tap(GRAVE));
     assert_super_dvorak(&[P(CAPSLOCK), P(L), R(L), R(CAPSLOCK)], &tap(SLASH));
-    // The old backtick key does nothing, alone or with Shift or CapsLock
-    assert_super_dvorak(&tap(EQUAL), &[]);
-    assert_super_dvorak(&shifted(EQUAL), &tap(LEFTSHIFT));
-    assert_super_dvorak(&[P(CAPSLOCK), P(EQUAL), R(EQUAL), R(CAPSLOCK)], &[]);
+    // The old backtick key is Delete. It repeats: it stays held until the key is released
+    assert_super_dvorak(&[P(EQUAL)], &[P(DELETE)]);
+    assert_super_dvorak(&tap(EQUAL), &tap(DELETE));
+    assert_super_dvorak(&shifted(EQUAL), &shifted(DELETE));
+    assert_super_dvorak(&[P(LEFTCTRL), P(EQUAL), R(EQUAL), R(LEFTCTRL)],
+      &[P(LEFTCTRL), P(DELETE), R(DELETE), R(LEFTCTRL)]);
+    assert_super_dvorak(&[P(CAPSLOCK), P(EQUAL), R(EQUAL), R(CAPSLOCK)], &tap(DELETE));
     // Meta + backtick stays there, because the symbol layer does not combine with Meta
     assert_super_dvorak(&[P(GRAVE), P(EQUAL), R(EQUAL), R(GRAVE)],
       &[P(LEFTMETA), P(GRAVE), R(GRAVE), R(LEFTMETA)]);
