@@ -332,6 +332,20 @@ pub mod tests {
   }
 
   #[test]
+  fn test_writer_syncs_before_pressing_a_key_again() {
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    let mut writer = DevInputWriter { fd: fds[1] };
+    writer.send(&vec![Event::Pressed(DOT), Event::Released(DOT), Event::Pressed(DOT), Event::Released(DOT)]).unwrap();
+
+    let tap = [raw_event(1, DOT as u16, 1), raw_event(1, DOT as u16, 0), raw_event(0, 0, 0)].concat();
+    let mut bytes = vec![0u8; 1000];
+    let n = unsafe { libc::read(fds[0], bytes.as_mut_ptr() as *mut libc::c_void, bytes.len()) };
+    assert_eq!(bytes[.. n as usize], [&tap[..], &tap[..]].concat()[..]);
+    unsafe { libc::close(fds[0]); }
+  }
+
+  #[test]
   fn test_reader_closes_fd() {
     let (r, w) = pipe_reader();
     drop(r);

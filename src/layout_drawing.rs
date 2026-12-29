@@ -638,4 +638,15 @@ CAPSLOCK
   fn draws_the_base_of_a_layout_without_layers() {
     assert_eq!(titles(&draw(r#"{ "mappings": [] }"#, None).unwrap()), vec!["base"]);
   }
+
+  #[test]
+  fn draws_sequences() {
+    let drawing = draw(r#"{ "mappings": [
+      { "from": ["CAPSLOCK", "Q"], "to": {"sequence": [["LEFTSHIFT", "H"], "I", ["LEFTSHIFT", "1"]]} },
+      { "from": ["CAPSLOCK", "W"], "to": {"sequence": ["DOT", "DOT", "DOT"]}, "repeat": "Disabled" },
+      { "from": ["CAPSLOCK", "E"], "to": {"sequence": [["LEFTCTRL", "X"], "S"]} }
+    ] }"#, Some("capslock")).unwrap();
+    assert!(drawing.contains("|Hi! |... |Ctrl|"), "{}", drawing);
+    assert!(drawing.contains("E: LEFTCTRL+X then S"), "{}", drawing);
+  }
 }
